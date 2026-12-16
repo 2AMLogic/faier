@@ -654,7 +654,8 @@
     ".loom/scripts/version-check-gate.sh",
     ".loom/scripts/warn-operator-gated.sh",
     ".loom/scripts/warn-out-of-set-deps.sh",
-    ".loom/scripts/worktree.sh"
+    ".loom/scripts/worktree.sh",
+    ".loom/hooks/guard-readonly-dirs.sh.template"
   ],
   "last_resync": "2026-12-16",
   "requires_daemon": "0.20.123"
