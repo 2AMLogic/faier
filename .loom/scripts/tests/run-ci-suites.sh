@@ -108,12 +108,11 @@
 # shard's identity and one entry per suite: its name, outcome, absolute start
 # and end instants, duration, and whether it was retried.
 #
-# `ci.yml` uploads that file as the `ci-suite-timings-<shard>` artifact, and
-# `loom-daemon ci-telemetry` turns each entry into a `loom.ci.suite` span
-# parented to the shard's own `loom.ci.job` span — see
-# defaults/docs/ci-observability.md §"Suite spans (#9089)" for the contract
-# (schema name, artifact-name prefix, and what the poller does with a record
-# it cannot match to a job). Like the retry record above it is written ONCE,
+# `ci.yml` uploads that file as the `ci-suite-timings-<shard>` artifact. The
+# daemon poller that turned each entry into a `loom.ci.suite` span was retired
+# (#17199); the schema name and artifact-name prefix are kept so a later
+# consumer can still select and read the record. Like the retry record above
+# it is written ONCE,
 # after every suite's outcome is known, so it is a single well-formed document
 # rather than N interleaved fragments from concurrent workers.
 #
@@ -167,9 +166,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WIRED_MANIFEST="$SCRIPT_DIR/ci-wired.txt"
 PER_SUITE_TIMEOUT="${LOOM_CI_SUITE_TIMEOUT:-1200}"
-# Suites stub `gh` (LOOM_GH_BIN or a fake on PATH); a host forge-egress
-# policy's launcher must never outrank the stub in a loom-daemon they run (#9995).
-export LOOM_GH_NO_POLICY_LAUNCHER=1
 
 PLAN_ONLY=false
 PRINT_CANDIDATES=false
@@ -279,10 +275,12 @@ LIVE_DAEMON_GUARDED_SUITES="test-loom-daemon-start.sh test-loom-daemon-stop.sh t
 # test-run-ci-suites-serial-lane.sh and as an operator escape hatch.
 SERIAL_LANE_SUITES="${LOOM_CI_SERIAL_SUITES-test-loom-daemon-update.sh test-loom-daemon-start.sh}"
 
-# guard_repo_root_from / live_daemon_pidfile_candidates / live_daemon_pidfiles_present
-# — extracted to a shared lib (#6528) so nextest-daemon-guard.sh (the
-# equivalent guard for the Rust `daemon-integration` nextest group) reuses the
-# exact same pid-file detection instead of a second, driftable copy. See
+# live_daemon_pidfile_candidates / live_daemon_pidfiles_present — extracted to
+# a shared lib (#6528) so nextest-daemon-guard.sh (the equivalent guard for the
+# Rust `daemon-integration` nextest group) reuses the exact same pid-file
+# detection instead of a second, driftable copy. The lib itself sources
+# lib/repo-root.sh for the `.loom` walk (#17153), so a fixture that copies the
+# lib must copy repo-root.sh beside it. See
 # defaults/scripts/lib/live-daemon-guard.sh for the full function docs.
 # shellcheck source=../lib/live-daemon-guard.sh
 source "$REPO_ROOT/defaults/scripts/lib/live-daemon-guard.sh"
@@ -472,6 +470,15 @@ if [[ "$PLAN_ONLY" == "true" ]]; then
     exit 0
 fi
 
+# No per-suite bound in CI is a refusal, not a fallback (#11964): with neither
+# `timeout` nor `gtimeout` one hung suite runs until the JOB's cap kills the
+# whole leg, and a cut-off job leaves no report naming it (the macOS daily leg
+# lost 180 min a night this way). Developer machines keep the optional wrapper.
+if [[ -z "$timeout_cmd" && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    echo "::error::run-ci-suites.sh: no \`timeout\` or \`gtimeout\` on PATH — refusing to run suites with no per-suite timeout in CI (install coreutils; #11964)" >&2
+    exit 1
+fi
+
 # Live-host leak guard (#8077): fingerprint the surfaces a test run must never
 # move — every reachable `daemon.log`'s boot-block count, the supervised unit's
 # restart identity, the systemd --user unit-file name set, the shared token
@@ -563,10 +570,26 @@ run_suite() {
     printf '%s %s %s %s %s %s %s\n' \
         "$rc" "$dur" "$retried" "$first_rc" "$retry_rc" "$start" "$end" \
         >"$RESULTS_DIR/$log_name.result"
+    # Streamed as each suite finishes (#11964), not only in the ordered report
+    # after the pool drains: a job cut off by its own cap never reaches that
+    # report, and this line is then the only record of what finished — at
+    # parallelism 1 the hung suite is the next one in the manifest. The `FAIL `
+    # token is what ci-daily.yml's failure excerpt greps for. One short printf,
+    # so concurrent workers do not interleave mid-line.
+    local note=""
+    [[ "$retried" == "1" ]] && note=" (retried — first exit $first_rc)"
+    [[ "$first_rc" == "124" || "$rc" == "124" ]] && note="$note (hit the ${PER_SUITE_TIMEOUT}s per-suite timeout)"
+    if [[ "$rc" -eq 0 ]]; then
+        printf '[suite done] PASS  %s %ss%s\n' "$suite" "$dur" "$note"
+    else
+        printf '[suite done] FAIL  %s %ss (exit %s)%s\n' "$suite" "$dur" "$rc" "$note"
+    fi
 }
 
 printf '\n=== Running %d CI-wired shell suites (parallelism %d, timeout %ss each) ===\n\n' \
     "${#suites[@]}" "$PARALLELISM" "$PER_SUITE_TIMEOUT"
+# Which wrapper enforces that timeout (#11964): NONE means suites run unbounded.
+printf 'Per-suite timeout wrapper: %s\n\n' "${timeout_cmd:-NONE}"
 if [[ -n "$SERIAL_LANE_SUITES" ]]; then
     printf 'Serial lane (run alone after the pool drains, #6622 AC5): %s\n\n' \
         "$SERIAL_LANE_SUITES"
@@ -746,10 +769,9 @@ fi
 # ---------- per-suite timings record (#9089) ----------
 # Written ONCE, here, for the same reason the retry record above is: every
 # suite's outcome is known and nothing is interleaved. `ci.yml` uploads it as
-# the `ci-suite-timings-<shard>` artifact and `loom-daemon ci-telemetry` turns
-# each entry into a `loom.ci.suite` span under this leg's job span. The schema
-# name is part of that contract — a consumer that does not recognise it skips
-# the record rather than guessing at its fields.
+# the `ci-suite-timings-<shard>` artifact; the schema name is part of that
+# contract — a consumer that does not recognise it skips the record rather
+# than guessing at its fields.
 #
 # Written with printf, not jq: this runs before any suite and must not acquire
 # a dependency the runner does not already have. Suite names come from

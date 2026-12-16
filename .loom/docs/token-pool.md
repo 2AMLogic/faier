@@ -94,7 +94,8 @@ equivalent credential variable. Raw provider capacity counts enabled inventory
 candidates only. Quota health, cooldown, ranking, and failover are layered on
 later and do not alter this inventory contract.
 
-> **Secrets:** use external `~/.claude-monitor/accounts.env` or an explicitly
+> **Secrets:** use external `~/.llm-monitor/accounts.env` (`~/.claude-monitor` on
+> an llm-monitor 1.x host) or an explicitly
 > selected external source, mode `0600`. Do not create repo-local
 > `.loom/accounts.env`, `.env` or `.loom/tokens/` credentials.
 
@@ -134,7 +135,7 @@ storage policy. Higher-precedence sources override by account email.
 
 | Source | Default location | Override |
 |--------|------------------|----------|
-| **claude-monitor master** (primary) | `~/.claude-monitor/accounts.env` | `LOOM_CLAUDE_MONITOR_DIR` env var (directory) |
+| **llm-monitor master** (primary; formerly claude-monitor) | `<monitor dir>/accounts.env` — see [monitor directory resolution](#monitor-directory-resolution-8849) | `LOOM_LLM_MONITOR_DIR` env var (directory); deprecated `LOOM_CLAUDE_MONITOR_DIR` still honored |
 | **Repo-local** | `<repo>/.loom/accounts.env` if present, else legacy `<repo>/.env` | `--env <path>` on `bootstrap` |
 | **Home master** (opt-in only, #3704) | *no default location* — read **only** when explicitly pointed at | `LOOM_ACCOUNTS_ENV` env var (a path enables it, `""` disables); `--home-env <path>` / `--no-home` on `bootstrap` |
 
@@ -158,11 +159,27 @@ effective merged set (and where each account came from) is printed by `bootstrap
 and `bootstrap --dry-run`. A repo with only a legacy `.env` and no other source
 behaves exactly as before.
 
+### Monitor directory resolution (#8849)
+
+claude-monitor was renamed **llm-monitor** in 2.0 and moved its data directory
+from `~/.claude-monitor` to `~/.llm-monitor`. Loom resolves the one monitor
+directory used for `accounts.env`, `ranking.json`, and `usage.db` in this order:
+
+1. `$LOOM_LLM_MONITOR_DIR` (nonblank; `~` expanded)
+2. `$LOOM_CLAUDE_MONITOR_DIR` (deprecated; nonblank; `~` expanded)
+3. `~/.llm-monitor`, if it exists as a directory
+4. `~/.claude-monitor` (legacy fallback for a host still on llm-monitor 1.x)
+
+An explicit override is authoritative even if the path does not exist. All
+three files come from the selected directory — a file missing there is treated
+as unavailable, never read from the other directory. `import-from-monitor --db`
+still overrides the database path.
+
 ## Importing live tokens from claude-monitor (#4006)
 
 `accounts.env` is a **snapshot** — a file someone wrote by hand at some point.
 claude-monitor keeps the **live** credentials in its SQLite store
-(`~/.claude-monitor/usage.db` → `oauth_credentials`) and refreshes them as
+(`<monitor dir>/usage.db` → `oauth_credentials`, usually `~/.llm-monitor/usage.db`) and refreshes them as
 accounts are re-authenticated. The two drift, and the drift is silent and total:
 
 ```text
@@ -247,6 +264,89 @@ falls back to this CLI's own native probe when one isn't present; `monitor`
 never falls back (an empty report when claude-monitor has nothing fresh);
 `probe` always uses the native probe, ignoring claude-monitor entirely.
 
+**`--source probe` probes bad-marked accounts too; nothing else does (#8972).**
+An account with a standing `auth` or `malformed-timestamp` entry in
+`.bad_tokens` is skipped by `auto`, by `monitor`, and by the overdue-reset
+re-probe — those run periodically, and probing a revoked credential every cycle
+is wasted. An **explicitly resolved** `probe` (the flag, or
+`LOOM_RANKING_SOURCE=probe`) sends the request anyway, because it is the command
+an operator runs to ask "is this mark still true?". A host that sets
+`LOOM_RANKING_SOURCE=probe` for its periodic refresh therefore spends one
+`max_tokens: 1` request per marked account per cycle. This is **reporting
+only**: a healthy answer never edits `.bad_tokens`, and the account stays
+excluded from selection — and `<name>|blocked` in `.ranking` — until
+`loom-daemon tokens unblock <name>`. That holds even if the account was
+`exhausted` in an earlier round: the previous-round carry-forward (below) is
+never applied to an account with a standing `auth` / `malformed-timestamp`
+mark, so its row is `blocked`, not a frozen `exhausted` one (#14317).
+
+**`.ranking` rows can be carried over from the previous round (#14145,
+#14265, #14317).** `tokens check --ranking` (the probe path) does not blindly
+overwrite the file. When an account's previous row was `exhausted` and this
+round's row carries no probe evidence — `error` (timeout, connection, 5xx) or
+`blocked` (empty token, credential-shape mismatch, `401`), or an `available`
+with no 5h-utilization header (#14195), or a codex `unknown` — the last two only
+while the held reset is still in the future and within the eight-day credibility
+horizon (`MAX_WEEKLY_RESET_HORIZON_SECS`) — the previous `exhausted` row is
+written back unchanged, so one failed or header-less probe cannot shorten an
+active weekly hold to the 6h fixed cooldown. Once that reset has passed (or is
+missing, unparseable or beyond the horizon) the fresh row overwrites. Measured
+evidence (`available` with a 5h utilization, `rate_limited`, a fresh
+`exhausted`) overwrites as before. Two consequences for an operator
+reading `.ranking` directly:
+
+- **A row may be a previous round's record, and nothing on disk marks it as
+  carried.** The line format has no "carried" field, and the file's mtime is
+  the write time of the round, not the age of the row. `--json` is the
+  measurement view: its `probed` field says whether a request was sent in *this*
+  run, and a failed round's `status`/`error` show what this round saw even when
+  `.ranking` kept the older `exhausted` row.
+- **What releases a carried row depends on why it was carried.** For `error` /
+  `blocked`, the row stays until a round gets evidence for that account, so
+  while a probe keeps failing the `exhausted` row (with its recorded reset)
+  persists. For a codex `unknown` or a header-less `available`, a later probe
+  that answers the same way does **not** release it — a header-less 2xx is a
+  real answer but carries no 5h-utilization evidence — so the release is the
+  carried reset elapsing (or being missing, unparseable or beyond the eight-day
+  horizon), not the next answered probe. A round that measures (`available`
+  with a 5h utilization, `rate_limited`, a fresh `exhausted`) overwrites at
+  any time.
+  Throughout, the selector's `exhausted` hard exclusion keeps applying to the
+  carried row. Carrying never widens the selectable set, for all four carried
+  statuses: `error` and `blocked` are excluded or ranked after every selectable
+  status anyway, and for `unknown` / header-less `available` the fresh row
+  would have been selectable, so carrying the `exhausted` row can only narrow
+  the set.
+
+The carry-forward does **not** apply to an account with a standing `auth` or
+`malformed-timestamp` mark: that account's `blocked` row comes from the mark,
+not from a failed probe, and it is written as `<name>|blocked` even when the
+previous row was `exhausted`. A self-clearing `exhaustion` mark is probed live
+and keeps the carry-forward.
+
+Every row says whether it is a measurement or a stored record:
+
+| Field (`--json`) | Meaning |
+|---|---|
+| `probed` | Always present. `true` only when a request was sent for this account in this run; `false` for a monitor-served row and for a row that only reports a stored mark. |
+| `bad_mark` | Present only while a `.bad_tokens` entry stands: `{class, reason, marked_at}`. `marked_at` is the recorded timestamp verbatim — an unparseable one is shown as the raw text, never as an invented instant. |
+| `probe_status` | Present only when a permanent mark stands **and** the account was probed: the live verdict (`available`, `blocked`, …). `status` itself stays `blocked`, because it describes selectability. |
+| `error` | The live probe's error (`auth_401`, `timeout`, …) when `probed` is `true`. On an unprobed marked row it still carries the pre-#8972 `"<class>: <reason>"` text. |
+
+How to read a marked account:
+
+| `probed` | `probe_status` / `error` | Table note | Meaning |
+|---|---|---|---|
+| `true` | `available` (or `rate_limited` / `exhausted`), no `error` | `probed live: available — bad-mark recorded … looks stale; still excluded until …tokens unblock <name>` | The credential authenticates. The mark is stale; clear it with `tokens unblock`. |
+| `true` | `blocked`, `auth_401` | `probed live: blocked, auth_401 — confirms bad-mark recorded …` | Confirmed dead just now. Re-authenticate, then `tokens unblock`. |
+| `true` | `error`, `timeout` / `http_5xx` / … | `probed live: error, … inconclusive — bad-mark recorded … stands` | The request failed; nothing was learned. |
+| `false` | — | `not probed — bad-mark recorded …` | A stored record only. Re-run with `--source probe` to test it. |
+
+A self-clearing `exhaustion` mark was already probed under every source
+(#7522); its `status` is the live one and it now also reports its `bad_mark`.
+The table header reads `probed at <time>` only when at least one request was
+sent, and `ranked at <time>; no account was probed in this run` otherwise.
+
 **Provider-dispatched probing (issue #5608).** `--source probe` resolves each
 account's provider from `index.json` (a `.token` file with no manifest row is
 treated as `claude`) and only ever sends a `claude` credential to Anthropic's
@@ -298,7 +398,10 @@ the first probe of each run.
 Status assignment: `available` (utilizations < 99%), `exhausted`
 (`7d_utilization >= 0.99`), `rate_limited` (current 429), `blocked` (401 auth
 failure or token listed in `.bad_tokens`). Probe failures (network, timeout, 5xx)
-are logged and skipped — one bad account does not abort the run.
+are logged and skipped — one bad account does not abort the run. A `blocked`
+row is a live finding only when its `probed` field is `true`; see the
+`--source probe` table above for telling a confirmed-dead credential from a
+stale stored mark.
 
 OAuth tokens shaped `sk-ant-oat01-*` are sent with `Authorization: Bearer` +
 `anthropic-beta: oauth-2025-04-20`; plain API keys use `x-api-key`.
@@ -324,23 +427,62 @@ process). Cron example (probe every 10 minutes):
 
 ### Consumer: Guide's pool-pressure backoff (#6135)
 
-Guide's Document Maintenance phase reads `.loom/tokens/.ranking` directly
-(a plain file read, **never** its own `tokens check --ranking` probe) before
-filing a WORK_LOG/WORK_PLAN docs-maintenance PR, so it can defer to a later
-tick when the pool is under pressure instead of competing with substantive
-Builder/Judge/Doctor work for the fleet's scarcest capacity — the sweep queue
-tends to run dry at exactly the moments the pool is most exhausted, and Guide
-still ticks every 15-30 minutes regardless. `pool_pressure_fraction()`
-reduces the ranking file to "fraction of accounts NOT `available`" and
-compares it against `guide.docsMaintenance.poolPressureThreshold` (default
-`0.70`, config precedence env > `.loom/config.json` > default, same as
+Guide's Document Maintenance phase consults pool pressure (a read of the
+already-refreshed ranking, **never** its own `tokens check --ranking` probe)
+before filing a WORK_LOG/WORK_PLAN docs-maintenance PR, so it can defer to a
+later tick when the pool is under pressure instead of competing with
+substantive Builder/Judge/Doctor work for the fleet's scarcest capacity — the
+sweep queue tends to run dry at exactly the moments the pool is most
+exhausted, and Guide still ticks every 15-30 minutes regardless.
+`loom-daemon guide create-docs-pr` (Step 5, #15851; until then the role
+prompt's `pool_pressure_fraction()`) reduces the ranking to "fraction of
+accounts NOT `available`" and compares it against
+`guide.docsMaintenance.poolPressureThreshold` (default `0.70`, config
+precedence env > `.loom/config.json` > default, same as
 `buildGate.loadThreshold`); once at/above threshold, filing is deferred until
 either pressure clears or `guide.docsMaintenance.poolPressureMaxDeferSecs`
 (default `14400` = 4h) has elapsed since the last docs-maintenance PR merged
-— the "never starves permanently" ceiling. Missing/empty/unparseable ranking
-data fails open (proceeds as if there is no pressure). Full mechanism:
-`defaults/.claude/commands/loom/guide.md` → "Step 4b: Check Token-Pool
+— the "never starves permanently" ceiling. Absent or unparseable ranking
+data is a valid numeric `0` (no pressure), but a read that produces no
+number at all is treated as pressure-UNKNOWN: deferred, bounded
+by the same ceiling, never a silent proceed (#14162). Full mechanism:
+`defaults/.claude/commands/loom/guide-documents.md` → "Step 4b: Check Token-Pool
 Pressure".
+
+#### It goes through `loom-daemon tokens pressure`, not a file read (#13839)
+
+The fraction is the one this verb prints — the same function, called
+in-process since #15851 (before that, the role prompt's function spawned
+the verb):
+
+```bash
+loom-daemon tokens pressure [--workspace <repo root>]   # prints 0-1, exits 0
+```
+
+The role prompt used to read `<repo>/.loom/tokens/.ranking` itself, which was wrong twice
+over. The role-tool-policy hook (#8256) counts `.loom/tokens` as a credential
+store and `guide` declares no `credential-store` capability, so a Bash call
+naming that path is **denied at the harness** — and the denial takes the whole
+call with it, not just the one read. Independently, the hardcoded repo-local
+path is not where the pool usually lives: on a shared-pool host
+(`~/.loom/tokens`, `$LOOM_SHARED_TOKENS_DIR` — see "Shared machine-level
+pool" above) that file does not exist, so the check reported "no pressure"
+unconditionally even where the hook never fired.
+
+The verb fixes both. It resolves the pool directory through
+`capacity::read_ranking`, the same resolution the ranking writer uses, and it
+emits a single number — no account names, statuses, utilizations, or token
+material — so a role with an empty capability allowlist can call it.
+`defaults/roles/guide.json` is unchanged.
+
+**One deliberate behaviour difference.** The verb's count is
+`capacity::read_ranking`'s, not the old `awk`'s. It additionally downgrades an
+`available` row that has a live `.bad_tokens` entry (#7522), and it counts an
+unrecognised status word as unhealthy, where the shell version compared only
+against the literal `available` and treated an empty status field as
+available. The verb's reading is therefore slightly *more* pessimistic, and
+closer to what the spawn-time selector will actually hand out — which is the
+number this backoff wants.
 
 ## Token rotation setup (per-task spawn)
 
@@ -348,8 +490,8 @@ For Pro/Max plans, Loom supports rotating between multiple Claude Code OAuth
 tokens. This spreads load across accounts and recovers automatically when a single
 token hits its weekly limit.
 
-1. Declare account credentials in a default source — the shared claude-monitor
-   master `~/.claude-monitor/accounts.env` (primary) or per-repo in
+1. Declare account credentials in a default source — the shared llm-monitor
+   master `~/.llm-monitor/accounts.env` (primary; `~/.claude-monitor` on 1.x) or per-repo in
    `<repo>/.loom/accounts.env` (falls back to legacy `<repo>/.env`). The
    `~/.loom/accounts.env` home master is **opt-in only** since #3704 (no longer
    auto-read); point `LOOM_ACCOUNTS_ENV=~/.loom/accounts.env` (or `--home-env
@@ -411,6 +553,15 @@ non-exported `LOOM_TOKEN_MODE=...`) so callers `eval` the output directly
 instead of round-tripping through a JSON parser; `--auto-unpin` runs the
 pinned-account auto-recovery pre-flight (see below) before selecting, and
 `--role <name>` supplies the prompt-cache affinity key described next.
+`--pin-account <name>` (#14981) replaces the draw with exactly that Claude
+account and fails closed (exit 78, nothing selected) when it is missing, empty,
+bad-marked or ranked exhausted/blocked: a seat-stored session resume only works
+in the account whose config dir holds the transcript. The daemon exports
+`LOOM_RESUME_ACCOUNT` / `LOOM_RESUME_SESSION_STORE` for such a resume;
+`spawn-claude.sh` passes the former as `--pin-account` (refusing a daemon that
+lacks the flag, unlike the degrading `--auto-unpin` / `--model` probes) and
+refuses a launch whose account or store differs. The flag is not env-backed, so
+`claude-wrapper.sh`'s post-failure rotation is never re-pinned.
 
 ### Prompt-cache affinity: a preference tier, off by default (issue #8146)
 
@@ -590,7 +741,7 @@ reads as "unknown" and a wrong one reads as a fact.
 Both ranking backends populate it:
 
 - The **claude-monitor backend** (`tokens_pool::monitor`) reads
-  `accounts[].resets["5h"]` and `["7d"]` from `~/.claude-monitor/ranking.json`
+  `accounts[].resets["5h"]` and `["7d"]` from `<monitor dir>/ranking.json`
   and normalizes them to the instant format. It previously reported no reset at
   all, which is why the CLI's reset column was empty on every monitor-sourced
   run even though the data was on disk the whole time.
@@ -726,10 +877,14 @@ credential blocks every class whatever marker the line carries.
 **Who writes a class-scoped mark.** Only `claude-wrapper.sh`'s rotation path,
 and only when the death is provably per-class — a `MODEL_CREDITS_EXHAUSTED`
 classification (definitionally per-tier) or a #4501 per-model ceiling
-("reached your `<model>` limit") whose named words are not an account-wide
+("hit/reached your `<model>` limit" — the CLI has used both verbs, and #13872
+fixed the fleet-wide class-less marks the "reached"-only match produced) whose
+named words are not an account-wide
 qualifier (`weekly`/`monthly`/`session`/`plan`/…). The class itself comes from
 the **resolved model in flight** (`$LOOM_MODEL`, or an explicit `--model` arg
-that beat it), mapped through `script_helpers::model_tiers::task_alias_of` —
+that beat it — `spawn-claude.sh` exports the resolved value as `LOOM_MODEL`
+so the wrapper's mark sees it either way, #13872), mapped through
+`script_helpers::model_tiers::task_alias_of` —
 the same classifier the sweep orchestrator's cost ladder uses. Anything
 ambiguous, any unrecognized model, and the daemon-side reaper
 (`sweep_registry::quarantine`, which has no model in hand) all write the
@@ -782,6 +937,14 @@ the whole known vocabulary — deliberately: the Claude pool's classes are a
 closed set (`haiku`/`sonnet`/`opus`/`fable`), so the un-marked ones can be
 named and shown to be fine, while a provider whose class vocabulary is
 open-ended model IDs has no list to enumerate and must not invent one.
+
+The `N exhausted/near-ceiling` figure is `total − healthy`, not a count of
+`exhausted` rows: a `blocked` (e.g. auth-dead), `error`, `rate_limited` or
+`unknown` account is in it too. With a `.ranking` source it can also include an
+account whose row is a previous round's `exhausted` record carried forward
+(see "`.ranking` rows can be carried over from the previous round"); an
+account with a standing `auth` / `malformed-timestamp` mark is never one of
+those (#14317).
 
 Three properties are worth relying on:
 
@@ -888,6 +1051,19 @@ The `classify_error <output> <exit_code>` function returns one of `SUCCESS`,
 `TIMEOUT`, `CWD_DELETED`, `TOKEN_EXPIRED`, `TOKEN_EXHAUSTED`,
 `MODEL_CREDITS_EXHAUSTED`, `SESSION_LIMIT`, `MODEL_REFUSAL`, `RECOVERABLE`,
 `FATAL`.
+
+Since #11208 the classifier also ships natively as **`loom-daemon
+classify-error`** (`loom-daemon/src/classify_error.rs`): the error text on
+stdin (or `--stdout-tail`/`--stderr-tail` files) plus `--exit-code` and an
+optional `--provider` in, one category line out (`0` classified, `1` terminal
+for `--transient <CATEGORY>`, `2` usage error). The shell library delegates to
+it whenever a daemon binary resolves and carries no tables of its own
+(#11219): with no capable daemon it gives the fail-safe degraded answer
+(RECOVERABLE / retry). The native classifier is pinned by the shared
+`tests/fixtures/classify_error/vectors.tsv` fixture. Consumers that install
+the signed daemon (rather than vendoring the shell file) get the same
+classification through the binary alone.
+
 Critical fix from #3233: exit code is checked **before** output substring
 matching — clean exits (`exit_code == 0`) always return `SUCCESS` regardless of
 stdout content.
@@ -999,7 +1175,7 @@ is visible on `kicad-tools#5333` — 287 recorded label events (142 `loom:issue`
 140 `loom:building`), 105 lease acquisitions and 12 yields across three hosts
 over ~16 h, every one of them authored by `loom-fleet-dispatch[bot]`. The same
 pattern ran **89** `loom:issue` ↔ `loom:building` label events deep on
-`rjwalters/loom#7815`.
+`2AMLogic/loom#7815`.
 
 **Which executable this was, and why that matters.** Every token-selection
 death in the 2026-09-16 window logs its own deciding binary (#4643), so the
@@ -1188,8 +1364,9 @@ earlier one) and validating provider/account/exit-code before trusting it:
   spawnable no matter how many times it had already died.
 
 Both share the same log-parsing primitives
-(`sweep_registry::parse_terminal_result_after` /
-`sweep_registry::parse_token_name_after`) rather than each reimplementing
+(`sweep_registry::parse_terminal_result_in` over each surface's own bounded
+log region, and `sweep_registry::parse_token_name_after` /
+`parse_token_name_in`) rather than each reimplementing
 terminal-line parsing. If a third dispatch surface starts running the codex
 runtime, it needs its own producer wired the same way — the gate above never
 writes a hold, it only ever reads one.
@@ -1256,25 +1433,10 @@ dispatch for that pool when `total > 0 && usable == 0`
 - A hold outranks #5030's half-open recovery probe: a probe dispatched into a
   pool with zero spawnable accounts tests nothing and costs exactly the label
   flip and lease comment this exists to prevent.
-- **Broadcast to peers, keyed by account set (#8001).** The arm/clear *edge* is
-  advertised over the peer-claim room (`ClaimKind::PoolHoldArmed` /
-  `PoolHoldCleared`), so a peer does not have to rediscover a dead pool the
-  expensive way — one doomed dispatch, one label flip and one permanent lease
-  comment at a time. The original "do not broadcast" caution is preserved as the
-  **key**, not as abstinence: each host resolves its *own* pool (repo-local
-  shadow if it holds `.token` files, else shared — #3938/#7527), so the ad is
-  keyed by `pool_account_fingerprint` — a hash of the pool's sorted account
-  names — never by the pool directory. A path key is wrong in both directions
-  (two hosts sharing accounts resolve different absolute paths; two hosts with
-  genuinely different repo-local shadow pools resolve the *same* relative path),
-  and the second failure is exactly the "suppress a peer whose pool is healthy"
-  hazard. Exhaustion is a property of the **accounts** — a `.bad_tokens` mark or
-  a `.ranking` hard exclusion records an upstream rate-limit state every host
-  holding that credential shares — so an account-set key matches precisely when
-  suppression is correct. Fail-open throughout: a dropped ad, a peer without
-  safehouse, or a host that has not received the ad yet degrades byte-for-byte
-  to the local-only pre-flight, which still stops that host on its own next
-  tick. See [`safehouse.md` → "Fleet-wide token-pool exhaustion hold"](safehouse.md).
+- **Not broadcast to peers (#13945).** The arm/clear edge was once advertised
+  over the safehouse claims room, keyed by account-set fingerprint (#8001); that
+  channel was retired, so the hold is this host's own.
+
 - `total == 0` (no pool provisioned at all) is a *different* condition with a
   different remedy (`loom-daemon tokens bootstrap`) and its own detection
   (#4642). It never arms this hold.
@@ -1412,7 +1574,7 @@ first-class in *generated* systemd units; this section is for bare/unmanaged
 daemon startups and ad hoc CLI invocations from arbitrary cwds — the generated
 units already cover the managed case).
 
-Implementation: [`resolve_tokens_dir_anchored()`](https://github.com/rjwalters/loom/blob/main/loom-daemon/src/tokens_pool/paths.rs)
+Implementation: [`resolve_tokens_dir_anchored()`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/tokens_pool/paths.rs)
 delegates step 2/3's "is this candidate a recognized Loom workspace" question
 to the same registry-membership check `#4299` established for CLI
 `--workspace` defaulting (`workspace_registry::resolve_client_workspace_default`)
@@ -1475,7 +1637,7 @@ rotation has not been configured at all.
 
 The `loom-daemon` role runner (`autonomous.roleRunner`, see
 [daemon-reference.md](daemon-reference.md)) pre-checks
-[`tokens::token_pool_size`](https://github.com/rjwalters/loom/blob/main/loom-daemon/src/tokens.rs) for exactly this
+[`tokens::token_pool_size`](https://github.com/2AMLogic/loom/blob/main/loom-daemon/src/tokens.rs) for exactly this
 condition **before** it ever spawns `spawn-claude.sh` (issue #4642): a repo
 with neither pool provisioned skips the doomed spawn entirely instead of
 hitting this hard-fail on every single tick forever. The skip is logged once
@@ -1558,6 +1720,14 @@ let an operator dispatch onto a still-poisoned pool), `unblock` now **names the
 still-blocked accounts and exits `3`**. Re-run with `--all-reasons` to drop them,
 or wait for the cooldown to expire them automatically.
 
+**Is an `auth` mark still true? (#8972)** Nothing expires an `auth` entry, and
+re-authenticating an account does not clear it. Before unblocking, run
+`loom-daemon tokens check --source probe`: it probes the marked account and
+reports the live result beside the mark (and the mark's recorded timestamp), so
+`probed live: available … looks stale` means `unblock` is safe and `probed
+live: blocked, auth_401 — confirms …` means the credential still needs a
+re-auth first. The check itself never unblocks anything.
+
 ### Permanence: auth vs exhaustion, at read time and on disk
 
 There are **two independent clocks**, and conflating them is what made the
@@ -1567,9 +1737,9 @@ text, the CLI, and this document all agree on:
 | Reason class | Blocks selection until | Pruned from `.bad_tokens` after |
 |---|---|---|
 | `auth` (401 / OAuth / expired / blocked) | `loom-daemon tokens unblock <name>` — **never expires** | 30d (`AUTH_ENTRY_MIN_RETENTION_SECS`), a garbage-collection floor, *not* an expiry |
-| non-auth (`exhausted` / `rate-limited`) | the **exhaustion cooldown** — `LOOM_TOKEN_EXHAUSTION_COOLDOWN_SECS`, default `21600` (6h) | 24h (`DEFAULT_CLEANUP_MAX_AGE_SECS`) |
-| non-auth naming the **5h session limit** specifically | the earlier of: proven window reset, or `min(cooldown, 18000)` — see [Session-limit entries expire with their own window](#session-limit-entries-expire-with-their-own-window-7522) | 24h (`DEFAULT_CLEANUP_MAX_AGE_SECS`) |
-| non-auth, ambiguous reason (does not name the session window) | the exhaustion cooldown (unchanged fixed TTL), **or** earlier if a re-probe proves both signals clear — see [Ambiguous exhaustion entries: two-signal early release](#ambiguous-exhaustion-entries-two-signal-early-release-7538) | 24h (`DEFAULT_CLEANUP_MAX_AGE_SECS`) |
+| non-auth (`exhausted` / `rate-limited`) | the **exhaustion cooldown** — `LOOM_TOKEN_EXHAUSTION_COOLDOWN_SECS`, default `21600` (6h) — or, on a still-`exhausted` re-probe (#13893), until that probe's recorded 7d reset instant | 8d (`DEFAULT_CLEANUP_MAX_AGE_SECS`, raised from 24h by #13893 so the on-disk clock never expires a live weekly hold) |
+| non-auth naming the **5h session limit** specifically | the earlier of: proven window reset, or `min(cooldown, 18000)` — see [Session-limit entries expire with their own window](#session-limit-entries-expire-with-their-own-window-7522) | 8d (`DEFAULT_CLEANUP_MAX_AGE_SECS`) |
+| non-auth, ambiguous reason (does not name the session window) | the exhaustion cooldown (unchanged fixed TTL), **earlier** if a re-probe proves both signals clear, or **later** — until the re-probe's recorded 7d reset instant when it is still `exhausted` (#13893) — see [Ambiguous exhaustion entries: two-signal early release](#ambiguous-exhaustion-entries-two-signal-early-release-7538) | 8d (`DEFAULT_CLEANUP_MAX_AGE_SECS`) |
 | unparseable timestamp | never (**fail-closed** — a malformed line never silently un-blocks a token) | never (malformed lines are always retained) |
 
 **Read time** (`bad_tokens::is_bad` / `blocking_entry`, enforced by the selector
@@ -1580,21 +1750,26 @@ TTL by design — a broken credential does not heal on a timer.
 
 **On disk** (`bad_tokens::cleanup_bad_tokens`, wired in #4643 into `tokens
 select` and `tokens check`): entries older than the max-age policy above are
-dropped. The auth floor is deliberately far longer than the routine 24h policy,
-because pruning an auth line *would* silently readmit a broken credential —
-the on-disk clock must never become a back-door expiry for the permanent class.
+dropped. The auth floor is deliberately far longer than the routine 8-day
+policy, because pruning an auth line *would* silently readmit a broken
+credential — the on-disk clock must never become a back-door expiry for the
+permanent class. The same logic is why #13893 raised the exhaustion retention
+from 24h to 8d: a weekly entry can now be held at read time until a re-probe's
+recorded 7d reset instant, and pruning the line mid-hold would readmit the
+still-exhausted account — the same back-door expiry, for the TTL class.
 Cleanup is best-effort and takes **no lock at all** when nothing is prunable, so
 a burst of concurrent spawns never serializes on `.bad_tokens`. Before #4643
 `cleanup_bad_tokens` had zero callers anywhere in the tree and pools accumulated
 entries indefinitely.
 
 **The oldest visible entry is usually not the deciding one.** Every failed spawn
-appends a *new* line, so an account with a genuinely long-lived limit (e.g.
-`hit your weekly limit`, which outlasts the 6h cooldown by days) is
-continuously re-marked: the 13h-old lines at the top of the file expired long
-ago, while a fresh line further down is what actually blocks. `blocking_entry`
-reports the deciding line, and the empty-pool error prints its timestamp — read
-that, not the head of the file.
+appends a *new* line, so `blocking_entry` reports the deciding line, and the
+empty-pool error prints its timestamp — read that, not the head of the file.
+Before #13893 a genuinely long-lived limit (e.g. `hit your weekly limit`, which
+outlasts the 6h cooldown by days) kept the account in a 6h re-mark churn (each
+expiry → retry → insta-crash → fresh line); since #13893 a still-`exhausted`
+re-probe holds the entry until the probe's recorded 7d reset instant instead,
+so the pile of re-mark lines at the head of the file is a pre-#13893 artifact.
 
 ### Session-limit entries expire with their own window (#7522)
 
@@ -1692,8 +1867,10 @@ check like `session_window_has_reset` is not safe to apply to an ambiguous
 reason — that is exactly the harm #4212 declined to risk.
 
 So an ambiguous (non-session-limit-matching) `Exhaustion` entry gets its own,
-separate, two-signal check — `bad_tokens::ambiguous_exhaustion_has_reset` —
-instead of being folded into the session-limit fast path:
+separate, evidence check — `bad_tokens::ambiguous_exhaustion_evidence`
+(renamed from #7538's `ambiguous_exhaustion_has_reset` by #13893, which also
+widened its verdicts) — instead of being folded into the session-limit fast
+path:
 
 1. Prerequisite: **freshness**. The `.ranking` file's mtime must be after the
    entry's `marked_at`, exactly like `session_window_has_reset`'s fallback
@@ -1720,10 +1897,32 @@ Never on 5h evidence alone. The session-limit-matching fast path
 (`SESSION_WINDOW_SECS` cap + `session_window_has_reset`) is completely
 unaffected — it keeps its existing single-signal behavior, unchanged.
 
-An ambiguous entry with no `.ranking` row at all (never probed, or probed
-before this change shipped) falls back to the full fixed-TTL cooldown, exactly
-as before #7538 — the two-signal check only ever narrows a hold, never widens
-one.
+**Hold to the recorded 7d reset when the re-probe says still exhausted
+(#13893).** The converse shape — a fresh row whose 7d verdict **is**
+`exhausted` — used to fall back to the fixed 6h cooldown, which just
+scheduled a retry that insta-crashed and re-marked (the 6h re-mark churn in
+the issue's evidence). Instead the entry is held until that row's recorded
+`limit_reset` — for an `exhausted` row `check::limit_reset` records the **7d**
+reset — provided the instant is **credible**: parseable
+(`%Y-%m-%dT%H:%M:%SZ`), strictly after the mark (a pre-mark instant describes
+the previous window, the same trap `session_window_has_reset` documents), and
+no more than 8 days in the future at read time
+(`MAX_WEEKLY_RESET_HORIZON_SECS` — a 7d window cannot end later, so anything
+beyond that horizon is garbage). A passed instant releases; a missing,
+unparseable, pre-mark, or beyond-horizon instant leaves the 6h behaviour
+unchanged; and `cooldown_remaining_secs` reports time to the hold instant, so
+the operator-facing countdown is never longer than the hold the code honors.
+
+One deliberate widening, one explicit cap: #7538's release only ever
+**narrowed** a hold, and #13893's hold-until-reset is the one place the fixed
+TTL is extended — only on fresh probe evidence, and an explicitly configured
+`LOOM_TOKEN_EXHAUSTION_COOLDOWN_SECS` caps the extension at the operator's
+value (the default does not cap, because holding past the default 6h is the
+whole point). An ambiguous entry with no `.ranking` row at all (never probed,
+or probed before this change shipped) falls back to the full fixed-TTL
+cooldown, exactly as before #7538. On disk, `DEFAULT_CLEANUP_MAX_AGE_SECS`
+was raised 24h → 8d in the same change so the routine prune can never expire
+a line whose hold is still live.
 
 ### Empty-pool error detail (#4643)
 
@@ -1750,7 +1949,7 @@ the `.ranking` file is what rules it out, and re-probing is the recovery.
 
 `exhausted`/`blocked` are the #5629 hard exclusions — never readmitted without a
 successful re-probe. Under the default `--source auto`, though, Loom derives the
-ranking from claude-monitor's `~/.claude-monitor/ranking.json` whenever that file
+ranking from llm-monitor's `<monitor dir>/ranking.json` whenever that file
 is fresh, and **returns before the probe loop**. So when a credential is *revoked*
 upstream, claude-monitor's own `usage.db` stops refreshing that account, its
 `ranking.json` row freezes, and Loom copied `exhausted` plus a reset instant days
@@ -1826,16 +2025,19 @@ of the cooldown fix — but confirming that required inspecting the host's
 installed binaries after the fact, which is exactly the forensics this log line
 removes.)
 
-**Auto-unpin** (`failure_counts`): the wrapper tracks consecutive
-`TOKEN_EXHAUSTED` failures per account in `.loom/tokens/.failure_counts` (JSON).
+**Auto-unpin** (`failure_counts`): the wrapper tracks a running
+total of `TOKEN_EXHAUSTED` marks per account (since its last reset — not strictly
+consecutive) in `.loom/tokens/.failure_counts` (JSON).
 When **every** account in the allowlist hits the threshold (default 5), the
 wrapper auto-clears `.allowlist` and `.failure_counts` with a loud stderr log
 line. Operators can re-pin afterwards. The threshold is `>= 5`, so a 6th failure
 does not silently exceed; it still triggers (idempotent at-or-above).
 
-Counters are reset on:
-- a successful spawn for that account, or
-- any operator allowlist mutation (`pin`, `unpin`, `add`, `remove`).
+A successful spawn does **not** reset the counter: `spawn-claude.sh` `exec`s
+`claude` and never regains control to attribute an outcome. Counters are reset on:
+- `loom-daemon tokens unblock <name>` (that account only),
+- any operator allowlist mutation (`pin`, `unpin`, `add`, `remove`), or
+- the auto-unpin itself (which clears `.failure_counts`).
 
 **Empty-pool guard**: if the selector finds the allowlist minus `.bad_tokens` is
 empty, `spawn-claude.sh` exits `78` (`EX_CONFIG`) with operator instructions. It
@@ -1859,9 +2061,18 @@ under a sibling `mkdir` lock.
 For managed headless runs, `spawn-codex.sh` asks the native selector for an
 eligible profile and exports that profile as `CODEX_HOME`. Selection excludes
 disabled profiles, persistent `reauth_required` holds, and unexpired cooldowns;
-then prefers fewer recent transient failures and round-robins equal candidates.
-If none are healthy, selection exits closed rather than using ambient
-`~/.codex`.
+then prefers fewer recent transient failures. Within that group it prefers the
+seat(s) with the **lowest weekly (7d) utilization** (#14585) and round-robins
+among seats tied for the lowest. Ranking reads the provider's weekly window
+from the seat's own rollout logs because provisioned profiles can share session
+history. A reading expires at its reported reset or after one known window
+from the observation when a reset is unavailable.
+If **any** candidate in the group lacks a live weekly reading, the whole group
+falls back to plain round-robin. A measured `0%` is a reading. Live-session
+preference, repository and model eligibility, and explicit profile pins apply
+first. A seat that turns out busy at lease time is skipped and the next-best
+eligible seat is tried. If none are healthy, selection exits closed rather than using
+ambient `~/.codex`.
 
 Terminal policy is intentionally conservative:
 
@@ -1872,15 +2083,33 @@ Terminal policy is intentionally conservative:
   design (#5687).
 - `RECOVERABLE` and `SESSION_LIMIT` apply short temporary backoffs.
 - Success records freshness and clears transient counters.
-- Timeouts, fatal/configuration failures, refusals, deleted-cwd outcomes and
-  `SANDBOX_UNAVAILABLE` (#10003: the session exited 0 but its sandbox refused
-  every tool call), `SESSION_DOWN` (#10455: the session container was not
-  running) and `SESSION_MOUNT_STALE` (#10364: it was running but did not mount
-  the tick's working directory) do not poison account health. Those three also
-  record no freshness, because nothing ran.
+- Timeouts, fatal/configuration failures, refusals, deleted-cwd outcomes,
+  `SESSION_DOWN` (#10455: the session container was not running) and
+  `SESSION_MOUNT_STALE` (#10364: it was running but did not mount the tick's
+  working directory) do not poison account health. Those two also record no
+  freshness, because nothing ran.
+- `SANDBOX_UNAVAILABLE` (#10003: the session exited 0 but its sandbox refused
+  every tool call) writes nothing to `account-health.json` either, and records
+  no freshness — but on a **sweep step** (#14455) or a **role-runner tick**
+  (#14500) it is no longer invisible to selection. It writes `.sandbox-seat-hold.json` into the Codex
+  profile it ran on for `LOOM_RUNTIME_SANDBOX_HOLD_SECS` (default 1800; `0`
+  disables), and every read of the pool overlays that deadline onto the
+  **effective** health snapshot as `cooldown_until` with reason
+  `TransientFailure`, provenance `sandbox-unavailable:v1`. So it **is** a
+  possible cause of a cooling-down Codex seat: `tokens check` shows the seat
+  `rate_limited` / `transient_backoff` (or `sandbox_hold_unreadable`, status
+  `blocked`, when the hold file cannot be read), the selector rejects it with
+  `cooldown_until=<deadline>`, and a sticky `reauth_required` reason is
+  preserved while the deadline still applies. The hold is shared by every
+  workspace using that profile and clears when a later dispatch on that same
+  profile — a sweep step or a role-runner tick — records a `SUCCESS` with at
+  least one exec result that ran a command. A **role-runner tick** also arms
+  the host-wide runtime hold; a sweep step arms only the seat hold. The full
+  split is in
+  [`runtime-adapters.md` § 3. Error classification](runtime-adapters.md#3-error-classification).
 
-Codex exposes no trustworthy quota-headroom percentage here. Status/capacity
-therefore reports raw, enabled, healthy, cooldown, and reauth-required counts;
+Capacity reporting makes no use of utilization: Status/capacity
+reports raw, enabled, healthy, cooldown, and reauth-required counts;
 transcript token totals remain observability and are never presented as
 remaining quota. Claude's existing global daemon concurrency cap is unchanged.
 
@@ -1922,8 +2151,9 @@ so **nothing is known** about its auth state. Start the container and re-run.
 
 ### How the probe reaches selection
 
-Account selection (`select_account` → `select_healthy_at`) probes every
-enabled, adopted Codex account before choosing one, and feeds each
+Account selection (`codex_guard::select` → `select_codex_account_where` →
+`select_healthy_for_model_at`) probes every enabled, adopted Codex account
+before choosing one, and feeds each
 **conclusive** result into the same `.loom/account-health.json` state the
 reactive terminal signals use:
 
@@ -2195,7 +2425,7 @@ Four properties keep a parser reading an agent's own transcript honest:
 
 The parse happens in `loom-daemon`, not in `spawn-codex.sh`, for two reasons:
 date parsing is new executable logic and belongs in the daemon
-([shell-language-policy.md](https://github.com/rjwalters/loom/blob/main/.loom/docs/shell-language-policy.md)),
+([shell-language-policy.md](https://github.com/2AMLogic/loom/blob/main/.loom/docs/shell-language-policy.md)),
 and a new `LOOM_TERMINAL_RESULT` field
 would be dropped wholesale by an older daemon on a mixed-version host, losing
 the bad-mark along with the horizon. Parsing text the adapter already writes
@@ -2270,6 +2500,15 @@ CLI: [`runtime-model-trials.md` § "API-key account pool"](runtime-model-trials.
 [`tokens import-from-monitor`](#importing-live-tokens-from-claude-monitor-4006): a **pull**-based
 convergence on an operator-maintained source of truth, so an ephemeral or
 autoscaled host that nobody runs `add` on still boots with the fleet's accounts.
+
+**Live marking from the egress proxy (#11300).** When a launch runs behind the
+credential proxy, the proxy sees a 429 or quota response before the harness's
+retry ladder gives up, and bad-marks that launch's account immediately (same
+model-class scoping and reset-aligned cooldown as the log-based marking above;
+escalate-only, once per level per launch). With observe mode on it also exports
+per-request, per-seat usage telemetry (counts and classified error codes only,
+never bodies or credentials). Details:
+[`runtime-adapters.md` § "Observe mode"](runtime-adapters.md#observe-mode-passive-per-request-telemetry-issue-11300-slice-1).
 
 ### Kimi's Moonshot-platform API-key route (#8563)
 
