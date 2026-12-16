@@ -121,6 +121,97 @@ impl<I: Index, T: ComplexField> Llt<I, T> {
 		)?;
 		Ok(Self { symbolic, numeric })
 	}
+
+	/// solves $A x = b$ with the parallelism `par`, and stores the result in
+	/// `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::No,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $\bar A x = b$ with the parallelism `par`, and stores the result
+	/// in `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_conjugate_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::Yes,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $A^\top x = b$ with the parallelism `par`, and stores the result
+	/// in `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_transpose_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::Yes,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $A^H x = b$ with the parallelism `par`, and stores the result in
+	/// `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_adjoint_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::No,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	#[track_caller]
+	fn solve_with_par(&self, par: Par, conj: Conj, rhs: MatMut<'_, T>) {
+		let rhs_ncols = rhs.ncols();
+		linalg_sp::cholesky::LltRef::<'_, I, T>::new(
+			&self.symbolic.inner,
+			&self.numeric,
+		)
+		.solve_in_place_with_conj(
+			conj,
+			rhs,
+			par,
+			MemStack::new(&mut MemBuffer::new(
+				self.symbolic
+					.inner
+					.solve_in_place_scratch::<T>(rhs_ncols, par),
+			)),
+		);
+	}
 }
 impl<I: Index, T: ComplexField> Lu<I, T> {
 	/// returns the $LU$ factorization of the input matrix with the same
@@ -145,6 +236,123 @@ impl<I: Index, T: ComplexField> Lu<I, T> {
 			Default::default(),
 		)?;
 		Ok(Self { symbolic, numeric })
+	}
+
+	/// solves $A x = b$ with the parallelism `par`, and stores the result in
+	/// `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::No,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $\bar A x = b$ with the parallelism `par`, and stores the result
+	/// in `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_conjugate_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::Yes,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $A^\top x = b$ with the parallelism `par`, and stores the result
+	/// in `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_transpose_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_transpose_with_par(
+			par,
+			Conj::No,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $A^H x = b$ with the parallelism `par`, and stores the result in
+	/// `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_adjoint_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_transpose_with_par(
+			par,
+			Conj::Yes,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	#[track_caller]
+	fn solve_with_par(&self, par: Par, conj: Conj, rhs: MatMut<'_, T>) {
+		let rhs_ncols = rhs.ncols();
+
+		linalg_sp::lu::LuRef::<'_, I, T>::new_unchecked(
+			&self.symbolic.inner,
+			&self.numeric,
+		)
+		.solve_in_place_with_conj(
+			conj,
+			rhs,
+			par,
+			MemStack::new(&mut MemBuffer::new(
+				self.symbolic
+					.inner
+					.solve_in_place_scratch::<T>(rhs_ncols, par),
+			)),
+		);
+	}
+
+	#[track_caller]
+	fn solve_transpose_with_par(
+		&self,
+		par: Par,
+		conj: Conj,
+		rhs: MatMut<'_, T>,
+	) {
+		let rhs_ncols = rhs.ncols();
+
+		linalg_sp::lu::LuRef::<'_, I, T>::new_unchecked(
+			&self.symbolic.inner,
+			&self.numeric,
+		)
+		.solve_transpose_in_place_with_conj(
+			conj,
+			rhs,
+			par,
+			MemStack::new(&mut MemBuffer::new(
+				self.symbolic
+					.inner
+					.solve_transpose_in_place_scratch::<T>(rhs_ncols, par),
+			)),
+		);
 	}
 }
 impl<I: Index, T: ComplexField> Qr<I, T> {
@@ -187,6 +395,64 @@ impl<I: Index, T: ComplexField> Qr<I, T> {
 			numeric,
 		})
 	}
+
+	/// solves $A x = b$ in the sense of least squares with the parallelism
+	/// `par`, and stores the result in the top rows of `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::No,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	/// solves $\bar A x = b$ in the sense of least squares with the
+	/// parallelism `par`, and stores the result in the top rows of `rhs`
+	///
+	/// the global parallelism setting is neither read nor modified
+	#[track_caller]
+	#[inline]
+	pub fn solve_conjugate_in_place_with_par(
+		&self,
+		par: Par,
+		rhs: impl AsMatMut<T = T, Rows = usize>,
+	) {
+		self.solve_with_par(
+			par,
+			Conj::Yes,
+			{ rhs }.as_mat_mut().as_dyn_cols_mut(),
+		);
+	}
+
+	#[track_caller]
+	fn solve_with_par(&self, par: Par, conj: Conj, rhs: MatMut<'_, T>) {
+		let rhs_ncols = rhs.ncols();
+		unsafe {
+			linalg_sp::qr::QrRef::<'_, I, T>::new_unchecked(
+				&self.symbolic.inner,
+				&self.indices,
+				&self.numeric,
+			)
+		}
+		.solve_in_place_with_conj(
+			conj,
+			rhs,
+			par,
+			MemStack::new(&mut MemBuffer::new(
+				self.symbolic
+					.inner
+					.solve_in_place_scratch::<T>(rhs_ncols, par),
+			)),
+		);
+	}
 }
 impl<I: Index, T: ComplexField> ShapeCore for Llt<I, T> {
 	#[track_caller]
@@ -224,22 +490,7 @@ impl<I: Index, T: ComplexField> ShapeCore for Lu<I, T> {
 impl<I: Index, T: ComplexField> SolveCore<T> for Llt<I, T> {
 	#[track_caller]
 	fn solve_in_place_with_conj(&self, conj: Conj, rhs: MatMut<'_, T>) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-		linalg_sp::cholesky::LltRef::<'_, I, T>::new(
-			&self.symbolic.inner,
-			&self.numeric,
-		)
-		.solve_in_place_with_conj(
-			conj,
-			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_in_place_scratch::<T>(rhs_ncols, par),
-			)),
-		);
+		self.solve_with_par(get_global_parallelism(), conj, rhs);
 	}
 
 	#[track_caller]
@@ -248,46 +499,17 @@ impl<I: Index, T: ComplexField> SolveCore<T> for Llt<I, T> {
 		conj: Conj,
 		rhs: MatMut<'_, T>,
 	) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-		linalg_sp::cholesky::LltRef::<'_, I, T>::new(
-			&self.symbolic.inner,
-			&self.numeric,
-		)
-		.solve_in_place_with_conj(
+		self.solve_with_par(
+			get_global_parallelism(),
 			conj.compose(Conj::Yes),
 			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_in_place_scratch::<T>(rhs_ncols, par),
-			)),
 		);
 	}
 }
 impl<I: Index, T: ComplexField> SolveCore<T> for Qr<I, T> {
 	#[track_caller]
 	fn solve_in_place_with_conj(&self, conj: Conj, rhs: MatMut<'_, T>) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-		unsafe {
-			linalg_sp::qr::QrRef::<'_, I, T>::new_unchecked(
-				&self.symbolic.inner,
-				&self.indices,
-				&self.numeric,
-			)
-		}
-		.solve_in_place_with_conj(
-			conj,
-			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_in_place_scratch::<T>(rhs_ncols, par),
-			)),
-		);
+		self.solve_with_par(get_global_parallelism(), conj, rhs);
 	}
 
 	#[track_caller]
@@ -308,47 +530,13 @@ impl<I: Index, T: ComplexField> SolveCore<T> for Qr<I, T> {
 impl<I: Index, T: ComplexField> SolveLstsqCore<T> for Qr<I, T> {
 	#[track_caller]
 	fn solve_lstsq_in_place_with_conj(&self, conj: Conj, rhs: MatMut<'_, T>) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-		unsafe {
-			linalg_sp::qr::QrRef::<'_, I, T>::new_unchecked(
-				&self.symbolic.inner,
-				&self.indices,
-				&self.numeric,
-			)
-		}
-		.solve_in_place_with_conj(
-			conj,
-			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_in_place_scratch::<T>(rhs_ncols, par),
-			)),
-		);
+		self.solve_with_par(get_global_parallelism(), conj, rhs);
 	}
 }
 impl<I: Index, T: ComplexField> SolveCore<T> for Lu<I, T> {
 	#[track_caller]
 	fn solve_in_place_with_conj(&self, conj: Conj, rhs: MatMut<'_, T>) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-
-		linalg_sp::lu::LuRef::<'_, I, T>::new_unchecked(
-			&self.symbolic.inner,
-			&self.numeric,
-		)
-		.solve_in_place_with_conj(
-			conj,
-			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_in_place_scratch::<T>(rhs_ncols, par),
-			)),
-		);
+		self.solve_with_par(get_global_parallelism(), conj, rhs);
 	}
 
 	#[track_caller]
@@ -357,23 +545,7 @@ impl<I: Index, T: ComplexField> SolveCore<T> for Lu<I, T> {
 		conj: Conj,
 		rhs: MatMut<'_, T>,
 	) {
-		let par = get_global_parallelism();
-		let rhs_ncols = rhs.ncols();
-
-		linalg_sp::lu::LuRef::<'_, I, T>::new_unchecked(
-			&self.symbolic.inner,
-			&self.numeric,
-		)
-		.solve_transpose_in_place_with_conj(
-			conj,
-			rhs,
-			par,
-			MemStack::new(&mut MemBuffer::new(
-				self.symbolic
-					.inner
-					.solve_transpose_in_place_scratch::<T>(rhs_ncols, par),
-			)),
-		);
+		self.solve_transpose_with_par(get_global_parallelism(), conj, rhs);
 	}
 }
 impl<

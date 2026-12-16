@@ -1,0 +1,21 @@
+# Work Log
+
+Chronological record of completed work in this repository, maintained by the Guide role.
+
+Entries are grouped by date, newest first. Each entry references the merged PR or closed issue.
+
+<!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
+
+## Archives
+
+## Entries
+
+### 2026-12-16
+
+- **PR #56**: feat(sparse): add per-call Par methods to Lu, Llt and Qr solves
+- **PR #55**: docs(readme): link upstream's canonical repository on Codeberg
+- **PR #52**: fix: backport row-major stride and zero-initial-guess solver fixes
+- **PR #54**: chore: resync Loom to v0.20.136 (fleet floor) and Repo Skills v0.29.20 for fleet admission
+- **Issue #45** (closed): Sparse Lu/Llt/Qr solves: accept a per-call Par instead of only the process-global setting
+- **Issue #51** (closed): README still describes upstream faer: say this is the faier fork, fix the Codeberg notice and the badges
+- **Issue #50** (closed): Upstream currency check: on the latest release (0.24.4); review 11 unreleased upstream commits and Codeberg
