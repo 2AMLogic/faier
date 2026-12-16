@@ -62,7 +62,7 @@ The minimum supported Rust version is 1.84.0.
 
 ## Documentation
 
-API documentation for this fork is on [docs.rs/faier](https://docs.rs/faier). For guides, examples and benchmarks, see upstream's [website](https://faer.veganb.tw) and [benchmark page](https://faer.veganb.tw/benchmarks/). They describe faer, which `faier` matches apart from the differences above.
+API documentation for this fork is on [docs.rs/faier](https://docs.rs/faier). Upstream's canonical repository is [faer on Codeberg](https://codeberg.org/sarah-quinones/faer). For guides, examples and benchmarks, see upstream's [website](https://faer.veganb.tw) and [benchmark page](https://faer.veganb.tw/benchmarks/). They describe faer, which `faier` matches apart from the differences above.
 
 ## Contributing
 
