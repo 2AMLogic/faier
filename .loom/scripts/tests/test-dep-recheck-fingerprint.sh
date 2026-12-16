@@ -39,27 +39,8 @@ TARGET_SCRIPT="$HELPERS_DIR/dep-recheck-fingerprint.sh"
 source "$SCRIPT_DIR/lib/require-daemon-bin.sh"
 loom_test_require_daemon_bin "$HELPERS_DIR" "dep-recheck-fingerprint"
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-NC='\033[0m'
-
-TESTS_RUN=0
-TESTS_PASSED=0
-TESTS_FAILED=0
-
-assert_eq() {
-    local expected="$1" actual="$2" msg="$3"
-    TESTS_RUN=$((TESTS_RUN + 1))
-    if [[ "$expected" == "$actual" ]]; then
-        TESTS_PASSED=$((TESTS_PASSED + 1))
-        echo -e "  ${GREEN}PASS${NC}: $msg"
-    else
-        TESTS_FAILED=$((TESTS_FAILED + 1))
-        echo -e "  ${RED}FAIL${NC}: $msg"
-        echo "    Expected: '$expected'"
-        echo "    Actual:   '$actual'"
-    fi
-}
+# shellcheck source=lib/assert.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
 assert_ne() {
     local a="$1" b="$2" msg="$3"
@@ -131,6 +112,7 @@ assert_ne "" "$(field "$out1" CONCLUSION_HASH)" "T1c: CONCLUSION_HASH is non-emp
 # --- T2: no linked PR at all -> VERDICT=clear, empty BLOCKERS ---------------
 out="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin)"
 assert_eq "clear" "$(field "$out" VERDICT)" "T2: an empty prs list defaults to VERDICT=clear"
+assert_eq "d88c83f77b541ea4" "$(field "$out" CONCLUSION_HASH)" "T2: pinned CONCLUSION_HASH for the no-PR, no-flag re-check (#9041: quoting is emission-only)"
 # An empty value is now the same shell_quote()'d `''` literal that REFS has
 # always used for its own empty case (#8323 made BLOCKERS/DEPS consistent
 # with REFS's existing quoting) -- eval still resolves it to an empty string,
@@ -211,19 +193,96 @@ assert_eq "$(field "$out_pa" CONCLUSION_HASH)" "$(field "$out_pb" CONCLUSION_HAS
 #         no linked PR at all) ----------------------------------------------
 out="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason "doctor cycle exhausted")"
 assert_eq "blocked" "$(field "$out" VERDICT)" "T7a: --verdict overrides the mechanical (empty-prs -> clear) default"
-assert_eq "doctor cycle exhausted" "$(field "$out" BLOCK_REASON)" "T7b: --block-reason is echoed back and folded into the hash"
+# #9041: BLOCK_REASON is shell_quote()'d, so its echo is read the way curator.md
+# reads it - through `eval` (eval_var) - never off the raw line with field().
+assert_eq "doctor cycle exhausted" "$(eval_var "$out" BLOCK_REASON)" "T7b: --block-reason is echoed back and folded into the hash"
+assert_eq "0dd03d0c991d4be0" "$(field "$out" CONCLUSION_HASH)" "T7b: pinned CONCLUSION_HASH for curator.md's own multi-word reason (#9041)"
 out2="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason "Sweep coordination: blocking")"
 assert_ne "$(field "$out" CONCLUSION_HASH)" "$(field "$out2" CONCLUSION_HASH)" \
     "T7c: a changed --block-reason (same verdict) still changes CONCLUSION_HASH"
-# #8254: --block-reason is agent-authored prose, so it is canonicalized (trim,
-# collapse internal whitespace, casefold) before hashing -- otherwise three
-# spellings of one unchanged state read as three changed conclusions, which is
-# the #557/#298 churn shape on the one input still open to it.
+# #8254: --block-reason is canonicalized (trim/collapse/casefold) before hashing; #9308:
+# the hash is PERSISTED, so pin a report-shaped string to the digest recheck/tests.rs also pins.
+out_9308="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason 'depends on #64, itself blocked on cross-repo example-org/tool-repo#1962 (OPEN)')"
+assert_eq "11c70776d73fce96|depends on #64, itself blocked on cross-repo example-org/tool-repo#1962 (OPEN)" "$(field "$out_9308" CONCLUSION_HASH)|$(eval_var "$out_9308" BLOCK_REASON)" "T7f: #9308 golden CONCLUSION_HASH, reason echoed verbatim"
 out_case="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason "  Doctor   Cycle	Exhausted ")"
 assert_eq "$(field "$out" CONCLUSION_HASH)" "$(field "$out_case" CONCLUSION_HASH)" \
     "T7d: a --block-reason differing only in case/whitespace yields the SAME CONCLUSION_HASH"
-assert_eq "  Doctor   Cycle	Exhausted " "$(field "$out_case" BLOCK_REASON)" \
+assert_eq "  Doctor   Cycle	Exhausted " "$(eval_var "$out_case" BLOCK_REASON)" \
     "T7e: the echoed BLOCK_REASON stays verbatim -- only the hash input is canonicalized"
+
+# --- T7g-T7l (#9041): the two caller-supplied free-text pass-throughs survive
+# the documented `eval "$(...)"`. They were emitted RAW until #9041, so a
+# multi-word value word-split (the caller got its first word, the shell ran the
+# rest), `$(...)` executed, and a newline could open a forged `KEY=` line.
+# Every value goes through each flag SEPARATELY, and each case asserts: eval
+# exits 0, prints nothing on stderr, hands the argument back byte for byte, and
+# the output is still exactly the five keys, one line each, in order.
+PT_KEYS="VERDICT BLOCKERS BLOCK_REASON ORTHOGONAL CONCLUSION_HASH"
+PT_DIR="$(mktemp -d)"
+trap 'rm -rf "$PT_DIR" 2>/dev/null || true' EXIT
+pt_values=(
+    'two words'
+    'two words; and a semicolon'
+    "reason \$(touch $PT_DIR/probe) \`touch $PT_DIR/probe\` end"
+    "it's blocked"
+    'says "blocked" in review'
+    $'line1\nCONCLUSION_HASH=deadbeef'
+    "  Doctor   Cycle	Exhausted "
+    ''
+)
+pt_n=0
+for pt_value in "${pt_values[@]}"; do
+    pt_n=$((pt_n + 1))
+    for pt_flag in block-reason orthogonal; do
+        pt_var="BLOCK_REASON"
+        [[ "$pt_flag" == "orthogonal" ]] && pt_var="ORTHOGONAL"
+        pt_out="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked "--$pt_flag" "$pt_value")"
+        rc=0
+        # The trailing sentinel keeps `$(...)` from eating a value's own
+        # trailing newlines; stderr is captured apart so it can be asserted empty.
+        pt_got="$(eval_var "$pt_out" "$pt_var" 2>"$PT_DIR/stderr" && printf x)" || rc=$?
+        pt_label="T7g.$pt_n --$pt_flag $(printf '%q' "$pt_value")"
+        assert_eq "0" "$rc" "$pt_label: eval \"\$(...)\" exits 0 (#9041)"
+        assert_eq "" "$(cat "$PT_DIR/stderr")" "$pt_label: eval prints nothing on stderr (#9041)"
+        assert_eq "${pt_value}x" "$pt_got" "$pt_label: \$$pt_var equals the argument byte for byte (#9041)"
+        assert_eq "$PT_KEYS" "$(cut -d= -f1 <<<"$pt_out" | tr '\n' ' ' | sed 's/ $//')" \
+            "$pt_label: key set and order unchanged, one line per key (#9041)"
+    done
+done
+rc=0
+[[ ! -e "$PT_DIR/probe" ]] || rc=1
+assert_eq "0" "$rc" "T7h: neither \$(...) nor backticks in a pass-through executed under eval - no probe file (#9041)"
+
+# T7i: the forged-key shape. A reason carrying a newline used to emit a bare
+# `CONCLUSION_HASH=deadbeef` line AHEAD of the real one, which a first-match
+# line parser (this suite's own field()) read as the hash.
+out_forge="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason $'line1\nCONCLUSION_HASH=deadbeef')"
+assert_eq "1" "$(grep -c '^CONCLUSION_HASH=' <<<"$out_forge")" "T7i: a newline in --block-reason cannot forge a second CONCLUSION_HASH= line (#9041)"
+assert_ne "deadbeef" "$(field "$out_forge" CONCLUSION_HASH)" "T7i: a first-match line parser reads the real hash, not the forged one (#9041)"
+assert_eq "$(eval_var "$out_forge" CONCLUSION_HASH)" "$(field "$out_forge" CONCLUSION_HASH)" "T7i: eval and a line parser agree on CONCLUSION_HASH (#9041)"
+
+# T7j: raw-line shapes. A safe word stays bare (byte-identical to before); the
+# empty default becomes the same `''` literal BLOCKERS/DEPS/REFS already use.
+out_safe="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason "doctor-cycle-exhausted" --orthogonal "epic-open-but-complete:owner/repo/14")"
+assert_eq "doctor-cycle-exhausted|epic-open-but-complete:owner/repo/14" "$(field "$out_safe" BLOCK_REASON)|$(field "$out_safe" ORTHOGONAL)" \
+    "T7j: a safe-word pass-through is still emitted bare (#9041)"
+out_empty="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin)"
+assert_eq "''|''" "$(field "$out_empty" BLOCK_REASON)|$(field "$out_empty" ORTHOGONAL)" \
+    "T7j: empty pass-throughs render as the shell_quote()'d '' literal (#9041)"
+
+# T7k: stored-hash stability (#9308). CONCLUSION_HASH is persisted in comment
+# markers fleet-wide, so the quoting must be emission-only. These digests were
+# measured on the PRE-fix binary (0.19.955); T2 and T7b pin two more.
+out_semi="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason 'two words; and a semicolon')"
+assert_eq "c4297ce756ac2bce" "$(field "$out_semi" CONCLUSION_HASH)" "T7k: pinned CONCLUSION_HASH is unchanged by quoting the echo (#9041)"
+
+# T7l: --json is the stable interface for line parsers and is byte-identical to
+# the pre-fix binary's output for the same input (captured on 0.19.955).
+# shellcheck disable=SC2016
+out_json="$(echo '{"prs":[]}' | "$TARGET_SCRIPT" dep-recheck --stdin --verdict blocked --block-reason 'it'"'"'s "two" words; $(x) `y`' --orthogonal 'epic-open-but-complete:owner/repo#14' --json)"
+# shellcheck disable=SC2016
+assert_eq '{"verdict":"blocked","blockers":"","block_reason":"it'"'"'s \"two\" words; $(x) `y`","orthogonal":"epic-open-but-complete:owner/repo#14","conclusion_hash":"e28191be9d654691"}' "$out_json" \
+    "T7l: --json output is byte-identical to the pre-#9041 binary (no shell quoting in JSON)"
 
 # --- T8: --orthogonal folds into the hash without disturbing the ordinary
 #         (empty) case -------------------------------------------------------
@@ -234,6 +293,13 @@ assert_ne "$(field "$out_ordinary" CONCLUSION_HASH)" "$(field "$out_orthogonal" 
 out_orthogonal2="$(echo "$FIXTURE_CLEARED" | "$TARGET_SCRIPT" dep-recheck --stdin --orthogonal "")"
 assert_eq "$(field "$out_ordinary" CONCLUSION_HASH)" "$(field "$out_orthogonal2" CONCLUSION_HASH)" \
     "T8b: an empty --orthogonal (the default) leaves the hash exactly as before"
+# T8c (#9041): the documented orthogonal identity carries a `#`, which is outside
+# shell_quote()'s safe set - so its raw line is quoted, and the value curator.md
+# writes into `<!-- curator:orthogonal-block:$ORTHOGONAL -->` is the whole id.
+assert_eq "'epic-open-but-complete:owner/repo#14'" "$(field "$out_orthogonal" ORTHOGONAL)" \
+    "T8c: the documented --orthogonal id is emitted single-quoted (#9041)"
+assert_eq "epic-open-but-complete:owner/repo#14" "$(eval_var "$out_orthogonal" ORTHOGONAL)" \
+    "T8c: the eval-consumed ORTHOGONAL is the whole id, not a truncation (#9041)"
 
 # --- T9: --json output -------------------------------------------------------
 out="$(echo "$FIXTURE_BLOCKED" | "$TARGET_SCRIPT" dep-recheck --stdin --json)"
@@ -267,7 +333,7 @@ assert_eq "$(field "$p1" CONCLUSION_HASH)" "$(field "$p_reordered" CONCLUSION_HA
 
 # --- T13: live --number mode (stubbed gh) -----------------------------------
 STUB_DIR="$(mktemp -d)"
-trap 'rm -rf "$STUB_DIR" 2>/dev/null || true' EXIT
+trap 'rm -rf "$STUB_DIR" "$PT_DIR" 2>/dev/null || true' EXIT
 
 # The stub is REPO-AWARE (#8502): it looks for a repo-qualified fixture
 # `<owner>__<name>-issue-N.json` first and only then the unqualified
@@ -314,9 +380,33 @@ case "${1:-}" in
         echo "stub gh: missing fixture for $kind #$num (repo='${repo:-<none>}')" >&2
         exit 1
       }
+      # A fixture may carry a top-level __stub_rc: serve that exit code
+      # instead of the JSON — how the suite reproduces the loom-front read
+      # shed (exit 75) without a live front.
+      rc_stub="$(jq -r '.__stub_rc // 0' "$f")"
+      if [[ "$rc_stub" != "0" ]]; then
+        echo "gh (loom front): read shed — no reader can serve it right now" >&2
+        exit "$rc_stub"
+      fi
       if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" "$f"; else cat "$f"; fi
     else
       echo "stub gh: unhandled $kind sub '$sub'" >&2; exit 3
+    fi
+    ;;
+  api)
+    # `gh api repos/OWNER/NAME [--jq .full_name]` — the dep-states rename
+    # layer (#14710): the fixture is `repo-<owner>__<name>.json` holding the
+    # canonical `full_name` a rename redirect would answer with.
+    shift
+    if [[ "${1:-}" == repos/* ]] && [[ "$1" != */issues/* && "$1" != */pulls/* ]]; then
+      slug="${1#repos/}"
+      f="$D/repo-${slug//\//__}.json"
+      [[ -f "$f" ]] || { echo "stub gh: missing repo fixture for $slug" >&2; exit 1; }
+      jqexpr=""
+      [[ "${2:-}" == "--jq" ]] && jqexpr="${3:-}"
+      if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" "$f"; else cat "$f"; fi
+    else
+      echo "stub gh: unhandled api path '$1'" >&2; exit 3
     fi
     ;;
   *) echo "stub gh: unhandled args: $*" >&2; exit 3 ;;
@@ -537,7 +627,7 @@ rm -f "$STUB_DIR/issue-100.json" "$STUB_DIR/issue-6333.json" "$STUB_DIR/issue-81
 # T15i (#8502 THE REGRESSION): a checklist item naming a CROSS-REPO
 # prerequisite as `owner/repo#N` - the shape a Curator in a consumer repo
 # naturally writes, because a bare `#N` would not resolve upstream. Live
-# repro: example-org/example-app#532 named `rjwalters/loom#8257`, the pre-fix regex
+# repro: example-org/example-app#532 named `2AMLogic/loom#8257`, the pre-fix regex
 # matched the line not at all (the character after `[ ]` is `r`, which is
 # neither a phrase, a `pr `/`issue ` token, nor a `#`), and the subcommand
 # reported DEPS='' / VERDICT=clear while #8257 was genuinely still OPEN.
@@ -546,18 +636,18 @@ rm -f "$STUB_DIR/issue-100.json" "$STUB_DIR/issue-6333.json" "$STUB_DIR/issue-81
 # CONFLICT: the cross-repo one says OPEN, the invoking repo's says CLOSED. A
 # lookup against the invoking repo (`--repo owner/repo`) therefore produces
 # VERDICT=clear, so `blocked` below can ONLY come from resolving the
-# dependency in rjwalters/loom - which is acceptance criterion #2.
-jq -n '{body: "## Dependencies\n\n- [ ] rjwalters/loom#8257: \"dashboard: add an `ephemeral_compute` record type\" — still **OPEN** as of 2026-09-20\n"}' \
+# dependency in 2AMLogic/loom - which is acceptance criterion #2.
+jq -n '{body: "## Dependencies\n\n- [ ] 2AMLogic/loom#8257: \"dashboard: add an `ephemeral_compute` record type\" — still **OPEN** as of 2026-09-20\n"}' \
     >"$STUB_DIR/issue-532.json"
-jq -n '{state: "OPEN"}' >"$STUB_DIR/rjwalters__loom-issue-8257.json"
+jq -n '{state: "OPEN"}' >"$STUB_DIR/2AMLogic__loom-issue-8257.json"
 jq -n '{state: "CLOSED"}' >"$STUB_DIR/issue-8257.json"
 
 out_xrepo="$("$TARGET_SCRIPT" named-dependency --number 532 --repo owner/repo)"
 assert_eq "blocked" "$(field "$out_xrepo" VERDICT)" \
     "T15i: a '- [ ] owner/repo#N: ...' cross-repo checklist item is parsed AND resolved in that repo, reporting VERDICT=blocked instead of a false clear (#8502)"
-assert_eq "'rjwalters/loom#8257:OPEN'" "$(field "$out_xrepo" DEPS)" \
+assert_eq "'2AMLogic/loom#8257:OPEN'" "$(field "$out_xrepo" DEPS)" \
     "T15i: DEPS names the cross-repo reference in full (owner/repo#N), not a bare number that could mean either repo"
-assert_eq "rjwalters/loom#8257:OPEN" "$(eval_var "$out_xrepo" DEPS)" \
+assert_eq "2AMLogic/loom#8257:OPEN" "$(eval_var "$out_xrepo" DEPS)" \
     "T15i: the eval-consumed DEPS value survives the '#' in a cross-repo reference (it would otherwise start a bash comment)"
 
 # T15j (#8502): the other direction - once the UPSTREAM issue closes, the same
@@ -565,7 +655,7 @@ assert_eq "rjwalters/loom#8257:OPEN" "$(eval_var "$out_xrepo" DEPS)" \
 # a same-repo dependency. Note the invoking repo's #8257 fixture is unchanged
 # throughout, so neither the verdict flip nor the hash change can have come
 # from it.
-jq -n '{state: "CLOSED"}' >"$STUB_DIR/rjwalters__loom-issue-8257.json"
+jq -n '{state: "CLOSED"}' >"$STUB_DIR/2AMLogic__loom-issue-8257.json"
 out_xrepo_closed="$("$TARGET_SCRIPT" named-dependency --number 532 --repo owner/repo)"
 assert_eq "clear" "$(field "$out_xrepo_closed" VERDICT)" \
     "T15j: once the cross-repo dependency closes, the same body reports VERDICT=clear (#8502)"
@@ -576,15 +666,15 @@ assert_ne "$(field "$out_xrepo" CONCLUSION_HASH)" "$(field "$out_xrepo_closed" C
 # the INVOKING repo - the prefix is optional, and adding it must not redirect
 # every existing same-repo lookup somewhere else. Same number in both repos,
 # deliberately different states, so the two answers cannot be confused.
-jq -n '{state: "OPEN"}' >"$STUB_DIR/rjwalters__loom-issue-8257.json"
-jq -n '{body: "## Dependencies\n\n- [ ] rjwalters/loom#8257: upstream\n- [ ] #8257: local, same number on purpose\n"}' \
+jq -n '{state: "OPEN"}' >"$STUB_DIR/2AMLogic__loom-issue-8257.json"
+jq -n '{body: "## Dependencies\n\n- [ ] 2AMLogic/loom#8257: upstream\n- [ ] #8257: local, same number on purpose\n"}' \
     >"$STUB_DIR/issue-532.json"
 out_mixed="$("$TARGET_SCRIPT" named-dependency --number 532 --repo owner/repo)"
-assert_eq "$(printf '%s\n%s' '8257:CLOSED' 'rjwalters/loom#8257:OPEN')" "$(eval_var "$out_mixed" DEPS)" \
+assert_eq "$(printf '%s\n%s' '2AMLogic/loom#8257:OPEN' '8257:CLOSED')" "$(eval_var "$out_mixed" DEPS)" \
     "T15k: a bare #N and a cross-repo owner/repo#N with the SAME number are two distinct entries, each resolved in its own repo (#8502)"
 assert_eq "blocked" "$(field "$out_mixed" VERDICT)" \
     "T15k: the still-OPEN cross-repo half blocks even though the same-numbered local issue is CLOSED (#8502)"
-rm -f "$STUB_DIR/issue-532.json" "$STUB_DIR/issue-8257.json" "$STUB_DIR/rjwalters__loom-issue-8257.json"
+rm -f "$STUB_DIR/issue-532.json" "$STUB_DIR/issue-8257.json" "$STUB_DIR/2AMLogic__loom-issue-8257.json"
 
 # T15l (#9925 THE REGRESSION): an ANNOTATED `### Dependencies` heading - the
 # dating suffix a Curator re-check pass naturally writes - is still the
@@ -913,6 +1003,150 @@ assert_eq "2" "$rc" "T36b: --prior-hash without --prior-age-hours is a usage err
 out="$("$TARGET_SCRIPT" decide --hash abc123 --prior-hash abc123 --prior-age-hours 1 --json)"
 assert_eq "skip" "$(jq -r '.action' <<<"$out")" "T37a: --json reports action"
 assert_eq "false" "$(jq -r '.claim' <<<"$out")" "T37b: --json reports claim as a JSON boolean"
+
+# --- T38: dep-states (#14710) — binding-verified terminal-state resolution --
+#
+# The Guide's unblock sweep resolves every parked dependency through this
+# subcommand instead of inline `gh issue view` reads (guide.md's
+# resolve_dep_states; defaults/docs/park-record.md's check_and_unblock_prs).
+# The incident shape: a lookup for the still-open cross-repo draft
+# example-org/tool-repo#630 was answered "resolved" and the hold was lifted. Every
+# fixture below carries number+url, because binding the answer to the exact
+# OWNER/REPO#N — not trusting a bare state string — is the fix.
+#
+# The invoking repo is owner/repo throughout (--repo), so a bare #N resolves
+# there; repo-qualified fixtures prove WHICH repo each cross-repo ref was
+# read in (the #8502 trap, tightened: #630 is CLOSED in owner/repo and OPEN
+# as a draft PR in example-org/other).
+
+jq -n '{number:630, state:"OPEN", url:"https://github.com/example-org/other/pull/630"}' \
+    >"$STUB_DIR/example-org__other-pr-630.json"
+# The trap: the SAME NUMBER closed in the invoking repo. An unbound lookup
+# reads this and reports the draft resolved — the #14710 failure itself.
+jq -n '{number:630, state:"CLOSED", url:"https://github.com/owner/repo/issues/630"}' \
+    >"$STUB_DIR/issue-630.json"
+jq -n '{number:575, state:"MERGED", url:"https://github.com/example-org/tool-repo/pull/575"}' \
+    >"$STUB_DIR/example-org__tool-repo-pr-575.json"
+jq -n '{number:13762, state:"CLOSED", url:"https://github.com/example-org/loom-mirror/issues/13762"}' \
+    >"$STUB_DIR/example-org__loom-mirror-issue-13762.json"
+jq -n '{number:31, state:"CLOSED", url:"https://github.com/owner/repo/issues/31"}' \
+    >"$STUB_DIR/issue-31.json"
+
+# T38a: two terminal deps + one open cross-repo draft -> false, and the OPEN
+# bucket names the draft (not the same-numbered CLOSED issue in owner/repo).
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/other#630 example-org/tool-repo#575 example-org/loom-mirror#13762" --repo owner/repo)"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" \
+    "T38a: an open cross-repo draft among the deps answers ALL_RESOLVED=false (no unblock)"
+assert_eq "example-org/other#630" "$(eval_var "$out" OPEN)" \
+    "T38a: OPEN names the open draft PR, not the same-numbered CLOSED issue in the invoking repo"
+assert_eq "" "$(eval_var "$out" UNKNOWN)" \
+    "T38a: the two terminal deps land nowhere near UNKNOWN"
+
+# T38b: a populated answer whose URL names a DIFFERENT repo than asked is not
+# an answer — fail closed into UNKNOWN.
+jq -n '{number:42, state:"CLOSED", url:"https://github.com/example-org/elsewhere/pull/42"}' \
+    >"$STUB_DIR/example-org__mismatch-pr-42.json"
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/mismatch#42" --repo owner/repo)"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" \
+    "T38b: an answer naming a different repo does not resolve the dependency"
+assert_eq "example-org/mismatch#42" "$(eval_var "$out" UNKNOWN)" \
+    "T38b: the mismatched dependency is REPORTED as unknown, never dropped"
+
+# T38c: a populated answer whose NUMBER differs from the one asked is not an
+# answer either.
+jq -n '{number:999, state:"CLOSED", url:"https://github.com/example-org/mismatch/pull/43"}' \
+    >"$STUB_DIR/example-org__mismatch-pr-43.json"
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/mismatch#43" --repo owner/repo)"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" \
+    "T38c: an answer for a different number does not resolve the dependency"
+assert_eq "example-org/mismatch#43" "$(eval_var "$out" UNKNOWN)" \
+    "T38c: the number-mismatched dependency is reported as unknown"
+
+# T38d: unreadable (no fixture -> both entity reads fail) and malformed
+# tokens are classified, not fatal: reported unknown, exit 0.
+rc=0
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/gone#77 abc" --repo owner/repo)" || rc=$?
+assert_eq "0" "$rc" "T38d: unreadable/malformed refs are a classification, not an error exit"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" "T38d: unreadable and malformed refs answer false"
+assert_eq "example-org/gone#77 abc" "$(eval_var "$out" UNKNOWN)" \
+    "T38d: the unreadable ref and the malformed token are both reported in UNKNOWN"
+
+# T38e: the positive case still unblocks — all deps terminal, one of them a
+# MERGED PR (the #10040 behavior this suite's deleted sibling
+# test-guide-unblock-merged-blocker.sh used to pin at the prompt boundary).
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/tool-repo#575 example-org/loom-mirror#13762" --repo owner/repo)"
+assert_eq "true" "$(field "$out" ALL_RESOLVED)" \
+    "T38e: all-terminal deps (MERGED PR + CLOSED issue) answer ALL_RESOLVED=true"
+assert_eq "example-org/tool-repo#575 example-org/loom-mirror#13762" "$(eval_var "$out" RESOLVED)" \
+    "T38e: RESOLVED renders the qualified refs for the unblock announcement"
+
+# T38f: a bare N resolves in the invoking repo and renders as #N.
+out="$("$TARGET_SCRIPT" dep-states --refs "31 example-org/tool-repo#575" --repo owner/repo)"
+assert_eq "true" "$(field "$out" ALL_RESOLVED)" \
+    "T38f: a bare N resolves in the invoking repo beside a qualified cross-repo ref"
+assert_eq "#31 example-org/tool-repo#575" "$(eval_var "$out" RESOLVED)" \
+    "T38f: a bare N renders as #N, a qualified one as OWNER/REPO#N"
+
+# T38g: usage errors — live-only subcommand, refs required.
+rc=0
+"$TARGET_SCRIPT" dep-states --repo owner/repo >/dev/null 2>&1 || rc=$?
+assert_eq "2" "$rc" "T38g: dep-states without --refs is a usage error"
+rc=0
+"$TARGET_SCRIPT" dep-states --refs "31" --number 31 --repo owner/repo >/dev/null 2>&1 || rc=$?
+assert_eq "2" "$rc" "T38g: dep-states rejects --number"
+rc=0
+echo '{}' | "$TARGET_SCRIPT" dep-states --stdin >/dev/null 2>&1 || rc=$?
+assert_eq "2" "$rc" "T38g: dep-states is live-only (--stdin is a usage error)"
+
+# T38h: --json mirrors the KEY=VALUE contract.
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/other#630 31" --repo owner/repo --json)"
+assert_eq "false" "$(jq -r '.all_resolved' <<<"$out")" "T38h: --json reports all_resolved"
+assert_eq "example-org/other#630" "$(jq -r '.open[0]' <<<"$out")" "T38h: --json reports the open bucket"
+assert_eq "#31" "$(jq -r '.resolved[0]' <<<"$out")" "T38h: --json reports the resolved bucket"
+
+# T38i: a RENAMED repository (#14710's compatibility case, from the issue
+# thread): the park record names the pre-rename slug, the forge answers under
+# the canonical one (the pre-transfer owner slug -> 2AMLogic/loom is the live instance).
+# The answer's URL does not name the asked slug, so binding goes through the
+# canonical resolution (REST repos/{slug} follows the redirect) — a verified
+# redirect to the SAME repository resolves; it must not read as unknown.
+jq -n '{number:51, state:"CLOSED", url:"https://github.com/example-org/new-name/issues/51"}' \
+    >"$STUB_DIR/example-org__old-name-issue-51.json"
+jq -n '{full_name:"example-org/new-name"}' >"$STUB_DIR/repo-example-org__old-name.json"
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/old-name#51" --repo owner/repo)"
+assert_eq "true" "$(field "$out" ALL_RESOLVED)" \
+    "T38i: a rename redirect to the same repository still resolves the dependency"
+assert_eq "example-org/old-name#51" "$(eval_var "$out" RESOLVED)" \
+    "T38i: the resolved bucket renders the ref as the park record named it"
+
+# T38j: canonical resolution that names a DIFFERENT repository than the
+# answer's URL does not rescue the mismatch — the #14710 wrong-node shape
+# stays unknown even with the rename layer in play.
+jq -n '{number:52, state:"CLOSED", url:"https://github.com/example-org/elsewhere/issues/52"}' \
+    >"$STUB_DIR/example-org__stale-issue-52.json"
+jq -n '{full_name:"example-org/stale"}' >"$STUB_DIR/repo-example-org__stale.json"
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/stale#52" --repo owner/repo)"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" \
+    "T38j: an answer for another repository stays unresolved beside a canonical lookup"
+assert_eq "example-org/stale#52" "$(eval_var "$out" UNKNOWN)" \
+    "T38j: the cross-repo misread is reported unknown, not rescued by the rename layer"
+
+# T38k: a `#N` token (park_record::BlockerRef's accepted input shape) parses
+# as a local ref, not as malformed.
+out="$("$TARGET_SCRIPT" dep-states --refs "#31" --repo owner/repo)"
+assert_eq "true" "$(field "$out" ALL_RESOLVED)" "T38k: a #N token resolves like a bare N"
+assert_eq "#31" "$(eval_var "$out" RESOLVED)" "T38k: a #N token renders as #31"
+
+# T38l: a SHED read (the loom-front's exit-75 "no reader can serve this") is
+# an unknown dependency, never a resolved one — the exact outcome class the
+# acceptance criteria name. Both entity reads shed -> no bound answer.
+jq -n '{__stub_rc:75}' >"$STUB_DIR/example-org__loaded-issue-88.json"
+jq -n '{__stub_rc:75}' >"$STUB_DIR/example-org__loaded-pr-88.json"
+out="$("$TARGET_SCRIPT" dep-states --refs "example-org/loaded#88" --repo owner/repo)"
+assert_eq "false" "$(field "$out" ALL_RESOLVED)" \
+    "T38l: a shed (exit 75) read answers ALL_RESOLVED=false"
+assert_eq "example-org/loaded#88" "$(eval_var "$out" UNKNOWN)" \
+    "T38l: the shed dependency is reported unknown"
 
 # --- Summary ---
 echo ""

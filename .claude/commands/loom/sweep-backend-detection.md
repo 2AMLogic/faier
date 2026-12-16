@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Sweep — Run identity, peer detection, and Stage -1 backend detection
 
 > **Reference file for [`sweep.md`](sweep.md)**, the `/loom:sweep` dispatcher.
@@ -145,9 +148,9 @@ DECIDE:
 
 The precedence is deliberate:
 
-1. **Mode C → subagent** (always, regardless of daemon/pool state). This is a routing choice about *this skill's own* `--prs` invocation, **not** a statement about daemon capability: the daemon's dispatch surface accepts `kind={"PrSet":[<n1>,<n2>,…]}` as well as `kind={"Issue":N}` (#5342 — see `.loom/docs/daemon-reference.md` → `dispatch_sweep`), so PR-set dispatch **is** available on the daemon. (An earlier version of this line claimed PR-set dispatch was an explicit non-goal with no v0.10.0 roadmap slot; #5342 landed it, so that claim is retired.) An operator who typed `--prs` is asking for an in-session PR-set run they can watch, so Mode C still routes to the in-process subagent path, which supports Mode C end-to-end. Daemon-side `PrSet` dispatch is used on the daemon path for a *different* purpose — re-routing an issue candidate the daemon's open-PR guard refuses, see "The daemon-dispatch path" below.
+1. **Mode C → subagent** (always, regardless of daemon/pool state). This is a routing choice about *this skill's own* `--prs` invocation, **not** a statement about daemon capability: the daemon's dispatch surface accepts `kind={"PrSet":[<n1>,<n2>,…]}` as well as `kind={"Issue":N}` (#5342 — see `.loom/docs/daemon-reference.md` → `dispatch_sweep`), so PR-set dispatch **is** available on the daemon. An operator who typed `--prs` is asking for an in-session PR-set run they can watch, so Mode C still routes to the in-process subagent path, which supports Mode C end-to-end. Daemon-side `PrSet` dispatch is used on the daemon path for a *different* purpose — re-routing an issue candidate the daemon's open-PR guard refuses, see "The daemon-dispatch path" below.
 2. **`--no-daemon` → subagent** (operator opt-out, after Mode C but before any probes). When this flag is present, do not even attempt the `PROBE_DAEMON` Ping — saves a 500ms ceiling and produces predictable behaviour for debug/demo/scripted runs.
-3. **`LOOM_SWEEP_CLAIM_OWNED` set (or the equivalent `--claim-owned N` flag, #4111) → subagent** (daemon-owned child self-detection, #3829 — after `--no-daemon`, still **before** any probes). This env var — and, as of #4111, the positional `--claim-owned <N>` flag in this invocation's own `$ARGUMENTS` — is present **only** on a child that `loom-daemon` itself dispatched (`SweepRegistry::dispatch` → `spawn_child`, `sweep_registry.rs`), carrying the issue number the daemon already claimed on this child's behalf (the same marker/flag the "1. Per-issue pre-flight" Step 1a self-claim check consumes one stage later). A daemon-dispatched child is **by construction** running in the exact environment that makes `PROBE_DAEMON ∧ PROBE_POOL` true — a live daemon plus a multi-account pool, since that is *why* it was dispatched there — so without this rule it would always land on `use_daemon` and issue a **circular** MCP round-trip back into the very daemon that spawned it (`mcp__loom__list_sweeps`, or worse a self-re-dispatch of its own issue number). In headless `claude -p` mode there is no operator to interrupt a stuck tool call and Stage -1's "500ms timeout" is LLM-directed prose, not a mechanically-enforced transport guard, so that round-trip can hang the whole session idle before it ever reaches the Builder phase. The child is already the daemon's work — it must run the lifecycle **itself**, in-process, exactly like `--no-daemon`. This short-circuit removes the entire class of hang. Mirrors `--no-daemon`: do not even attempt the `PROBE_DAEMON` Ping.
+3. **`LOOM_SWEEP_CLAIM_OWNED` set (or the equivalent `--claim-owned N` flag, #4111) → subagent** (daemon-owned child self-detection, #3829 — after `--no-daemon`, still **before** any probes). This env var — and, as of #4111, the positional `--claim-owned <N>` flag among this invocation's own arguments — is present **only** on a child that `loom-daemon` itself dispatched (`SweepRegistry::dispatch` → `spawn_child`, `sweep_registry.rs`), carrying the issue number the daemon already claimed on this child's behalf (the same marker/flag the "1. Per-issue pre-flight" Step 1a self-claim check consumes one stage later). A daemon-dispatched child is **by construction** running in the exact environment that makes `PROBE_DAEMON ∧ PROBE_POOL` true — a live daemon plus a multi-account pool, since that is *why* it was dispatched there — so without this rule it would always land on `use_daemon` and issue a **circular** MCP round-trip back into the very daemon that spawned it (`mcp__loom__list_sweeps`, or worse a self-re-dispatch of its own issue number). In headless `claude -p` mode there is no operator to interrupt a stuck tool call and Stage -1's "500ms timeout" is LLM-directed prose, not a mechanically-enforced transport guard, so that round-trip can hang the whole session idle before it ever reaches the Builder phase. The child is already the daemon's work — it must run the lifecycle **itself**, in-process, exactly like `--no-daemon`. This short-circuit removes the entire class of hang. Mirrors `--no-daemon`: do not even attempt the `PROBE_DAEMON` Ping.
 4. **`PROBE_DAEMON ∧ PROBE_POOL → daemon`** (the only way to land on the daemon path). **Strict AND**: both probes must succeed. Either missing → fallthrough.
 5. **Else → subagent** (the universal fallthrough, equivalent to v0.9.x behaviour).
 
@@ -191,25 +194,25 @@ The `no_such_tool` case covers older Loom installs without Phase A's MCP additio
 A pool exists if **either** of these is true (logical OR, both checked):
 
 1. **Materialized pool**: `.loom/tokens/*.token` contains **two or more** files. The bootstrap step (`loom-daemon tokens bootstrap`) writes one `*.token` file per `ACCOUNT_KEY_*` triple in the merged account set; a count `>= 2` means at least two distinct accounts are available for rotation.
-2. **Configured pool**: **two or more** `ACCOUNT_KEY_*` lines are declared across the **merged account sources** — the claude-monitor master (`${LOOM_CLAUDE_MONITOR_DIR:-$HOME/.claude-monitor}/accounts.env`), the repo-local file (`.loom/accounts.env`, falling back to the legacy `.env`), and — **only when `LOOM_ACCOUNTS_ENV` is set** — the opt-in home master at that path. This catches the case where the operator has configured multiple accounts (in the post-#3695/#3704 claude-monitor-first layout, not just the legacy `.env`) but hasn't yet run `loom-daemon tokens bootstrap` — the daemon's spawn-time selector can still pick a token, and the pool will be materialized on demand.
+2. **Configured pool**: **two or more** `ACCOUNT_KEY_*` lines are declared across the **merged account sources** — the llm-monitor master (`$MONITOR_DIR/accounts.env`, resolved below), the repo-local file (`.loom/accounts.env`, falling back to the legacy `.env`), and — **only when `LOOM_ACCOUNTS_ENV` is set** — the opt-in home master at that path. This catches the case where the operator has configured multiple accounts (in any merged source, not just the legacy `.env`) but hasn't yet run `loom-daemon tokens bootstrap` — the daemon's spawn-time selector can still pick a token, and the pool will be materialized on demand.
 
-Both checks are cheap, local, and side-effect-free. The configured-pool count mirrors `bootstrap.py`'s source precedence but does **not** dedupe by email — a raw sum of `ACCOUNT_KEY_*` lines is an accepted approximation for this boolean `>= 2` gate (worst case a single account declared in two sources double-counts at the `== 1` vs `== 2` boundary, a false-positive toward daemon use that still requires `PROBE_DAEMON` to also be true):
+Both checks are cheap, local, and side-effect-free. The configured-pool count mirrors `bootstrap.py`'s source precedence but does **not** dedupe by email — a raw sum of `ACCOUNT_KEY_*` lines is an accepted approximation for this boolean `>= 2` gate (worst case one account in two sources double-counts — a false positive that still requires `PROBE_DAEMON`):
 
 ```bash
 TOKEN_FILE_COUNT=$(find .loom/tokens -maxdepth 1 -name '*.token' 2>/dev/null | wc -l | tr -d ' ')
 
 # Repo-local (mirrors bootstrap.py: .loom/accounts.env if present, else legacy .env)
-# NOTE: `grep -c` prints `0` AND exits non-zero on an existing-but-empty file, so a
-# `|| echo 0` fallback would emit a two-line "0\n0" and abort the arithmetic below under
-# bash 3.2. Use `|| true` + `${var:-0}` so an existing-empty source yields exactly `0`.
+# NOTE: `grep -c` prints `0` AND exits non-zero on an existing-but-empty file; `|| echo 0` would emit
+# "0\n0" and abort the arithmetic under bash 3.2. `|| true` + `${var:-0}` yields `0`.
 if [[ -f .loom/accounts.env ]]; then
   REPO_KEY_COUNT=$(grep -c '^ACCOUNT_KEY_' .loom/accounts.env 2>/dev/null || true); REPO_KEY_COUNT=${REPO_KEY_COUNT:-0}
 else
   REPO_KEY_COUNT=$(grep -c '^ACCOUNT_KEY_' .env 2>/dev/null || true); REPO_KEY_COUNT=${REPO_KEY_COUNT:-0}
 fi
 
-# claude-monitor master (primary source per CLAUDE.md; LOOM_CLAUDE_MONITOR_DIR override)
-MONITOR_DIR="${LOOM_CLAUDE_MONITOR_DIR:-$HOME/.claude-monitor}"
+# llm-monitor master: monitor_dir.rs rules (first non-blank override, literal ~ expansion, no eval)
+MONITOR_DIR=""; for _md in "${LOOM_LLM_MONITOR_DIR:-}" "${LOOM_CLAUDE_MONITOR_DIR:-}"; do [[ -n "${_md//[[:space:]]/}" ]] && { MONITOR_DIR="$_md"; break; }; done
+case "$MONITOR_DIR" in "~"|"~/"*) [[ -n "${HOME:-}" ]] && MONITOR_DIR="$HOME${MONITOR_DIR:1}";; "") if [[ -d "$HOME/.llm-monitor" ]]; then MONITOR_DIR="$HOME/.llm-monitor"; else MONITOR_DIR="$HOME/.claude-monitor"; fi;; esac
 MONITOR_KEY_COUNT=$(grep -c '^ACCOUNT_KEY_' "$MONITOR_DIR/accounts.env" 2>/dev/null || true); MONITOR_KEY_COUNT=${MONITOR_KEY_COUNT:-0}
 
 # Opt-in home master — only consulted when LOOM_ACCOUNTS_ENV is set and non-empty (per #3704)
@@ -300,7 +303,7 @@ else
 fi
 ```
 
-`loom_wave_size_from_disk` prints two lines — the clamped size `K = min(target, floor(free_gb / LOOM_PER_WORKTREE_GB), CAND)` with a floor of 1 (never 0, even on a full disk) on line 1, and a machine reason token (`target` / `candidates` / `disk` / `floor`) on line 2. `LOOM_PER_WORKTREE_GB` defaults to a conservative 2 GB and is env-overridable for large-repo operators. The target is **10** for the daemon path; for the subagent path it is the **core-scaled** `clamp(floor((cores-2)/4), 3, 6)` (#3693) — resolved into `LOOM_SUBAGENT_WAVE_CAP` just above via `loom_subagent_target_from_cores` / `loom_detect_cores`, floor 3 on small/shared hosts, ceiling 6 on big ones — and an operator-set `LOOM_SUBAGENT_WAVE_CAP` env value always overrides it.
+`loom_wave_size_from_disk` prints two lines — the clamped size `K = min(target, floor(free_gb / LOOM_PER_WORKTREE_GB), CAND)` with a floor of 1 (never 0, even on a full disk) on line 1, and a machine reason token (`target` / `candidates` / `disk` / `floor`) on line 2. `LOOM_PER_WORKTREE_GB` defaults to a conservative 8 GB and is env-overridable for large-repo operators. The target is **10** for the daemon path; for the subagent path it is the **core-scaled** `clamp(floor((cores-2)/4), 3, 6)` (#3693) — resolved into `LOOM_SUBAGENT_WAVE_CAP` just above via `loom_subagent_target_from_cores` / `loom_detect_cores`, floor 3 on small/shared hosts, ceiling 6 on big ones — and an operator-set `LOOM_SUBAGENT_WAVE_CAP` env value always overrides it.
 
 **When the disk probe fails** (`DISK_PROBE_OK=false`, #4164), skip `loom_wave_size_from_disk` entirely — its pure-integer contract is unchanged and is not the caller-side fallback policy's home — and resolve `WAVE_SIZE = min(target, CAND)` (floor 1) with the reason token `unknown`, so an unmeasurable probe can never masquerade as a measured `0`.
 
@@ -319,6 +322,8 @@ fi
 The resolved `WAVE_SIZE` replaces `--builders-per-wave` everywhere the wave-partition consumers below reference it. On the **daemon path** `WAVE_SIZE` is the concurrency **target** the operator should expect (and that `--dry-run` reports) — the daemon runs each candidate as an independent detached process, so it is not a hard in-session partition. On the **subagent path** `WAVE_SIZE` is the literal wave partition size feeding the `min(...)` dispatch expression in the Wave Lifecycle. In both cases, **never raise the subagent ceiling toward 10** — the subagent auto default core-scales within `[3, 6]` (#3693), and true high parallelism toward 10 is the daemon path's job. (This is a width ceiling; the #3289 "one level deep" nesting rule is a separate, unchanged constraint the daemon path exists to route around.)
 
 ### The daemon-dispatch path (when `DECIDE = use_daemon`)
+
+**Dry-run interaction:** when `--dry-run` is passed alongside the daemon path, **the dry-run gate (Stage 0) still runs and the skill EXITs without dispatching**. Dry-run is a read-only contract independent of backend choice; it prints the candidate plan and exits without mutation regardless of whether the daemon would have been used. This is intentional — operators previewing a sweep should see the plan before any backend dispatches.
 
 When `DECIDE` lands on `use_daemon`, the skill **dispatches each candidate issue** to the daemon and **exits sub-2-second**. There is no in-session orchestration after dispatch — operators monitor with `mcp__loom__list_sweeps` (Phase A) or the richer Phase C tools once they land.
 
@@ -375,9 +380,7 @@ Rules for this re-route:
 - **Ambiguity skips, as elsewhere.** If a candidate has more than one open linked PR, skip it with a log (same rule as the per-issue pre-flight's multi-PR ambiguity skip) rather than guessing which PR to drive.
 - **A `PrSet` dispatch claims no issue.** It never flips `loom:building` and takes `.loom/locks/pr-<N>/` locks rather than `.loom/locks/issue-<N>/`, so it does not conflict with the issue's existing claim state. The daemon does **not** auto-convert a refused issue-keyed dispatch into a `PrSet` one — the two claim different things, so the re-dispatch is deliberate and explicit.
 
-**Exit immediately after the last `mcp__loom__dispatch_sweep` returns and its housekeeping above (run-registry cleanup, transcript archival) completes.** Do **not** run the dry-run gate, the issue-side wave lifecycle, or any of the "0." through "8." stages below — those are subagent-path-only and would double-orchestrate. This exclusion does **not** cover the pre-/post-dispatch housekeeping named above: that is orchestrator-session bookkeeping (host-sleep, main-freshness, run-registry cleanup, transcript archival) that applies on both paths, not part of the subagent-only "0." through "8." lifecycle. The skill's job in the daemon path is dispatch (plus that housekeeping) and exit; the daemon-side child runs the full Curator → Builder → Judge → Doctor → Merge lifecycle in its own session.
-
-**Dry-run interaction:** when `--dry-run` is passed alongside the daemon path, **the dry-run gate (Stage 0) still runs and the skill EXITs without dispatching**. Dry-run is a read-only contract independent of backend choice; it prints the candidate plan and exits without mutation regardless of whether the daemon would have been used. This is intentional — operators previewing a sweep should see the plan before any backend dispatches.
+**Exit immediately after the last `mcp__loom__dispatch_sweep` returns and its housekeeping above (run-registry cleanup, transcript archival) completes.** At this point the dry-run gate has already been honored. Leave all issue-side lifecycle phases to the dispatched child. This exclusion does **not** cover the pre-/post-dispatch housekeeping named above: that is orchestrator-session bookkeeping (host-sleep, main-freshness, run-registry cleanup, transcript archival) that applies on both paths, not part of the subagent-only "0." through "8." lifecycle. The skill's job in the daemon path is dispatch (plus that housekeeping) and exit; the daemon-side child runs the full Curator → Builder → Judge → Doctor → Merge lifecycle in its own session.
 
 ### The subagent fallthrough (when `DECIDE = use_subagent`)
 
@@ -461,7 +464,7 @@ These are the AC #3 and AC #4 contracts, written for the operator.
 ```bash
 # Preconditions: this session is itself a child that loom-daemon dispatched, so
 #   LOOM_SWEEP_CLAIM_OWNED=<N> is exported into its environment AND --claim-owned
-#   N is embedded in its own -p prompt text / $ARGUMENTS (by
+#   N is embedded in its own -p prompt text — the sweep's arguments (by
 #   SweepRegistry::dispatch → spawn_child). The daemon and multi-account pool are
 #   therefore reachable BY CONSTRUCTION — but this child must NOT re-dispatch.
 

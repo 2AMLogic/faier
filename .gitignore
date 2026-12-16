@@ -44,10 +44,15 @@ openblas_bench
 .loom/retry-state/
 .loom/exit-codes/
 .loom/sweep-checkpoint/
+.loom/private-jobs/
 .loom/sweep-run/
+.loom/targets/
+.loom/target*/
+.cargo-target*/
+.loom-target/
+/target-*/
 .loom/state/*
 !.loom/state/detect-unlabeled-epics-dismissed
-.loom/concierge/
 .loom/stats/
 .loom/diagnostics/
 .loom/guide-docs-state.json
@@ -71,6 +76,8 @@ openblas_bench
 .loom/api-keys-*/
 .loom/account-health.json
 .loom/account-health.lock
+.loom/account-ranking.codex
+.loom/codex-quota-releases.json
 .loom/CANARY
 .loom/*.log
 .loom/*.sock
@@ -79,14 +86,18 @@ openblas_bench
 .loom/.install.lock
 .loom/logs/
 .loom/.resync-in-progress
+.loom/.*-*-started
 .loom/gh-config/
 .loom/gh-config.*/
 .loom/gh-config-*/
 .loom/gh-config-by-owner/
 .loom/gh-config-by-owner.*/
 .loom/gh-config-by-owner-*/
-.loom-local/
+/.loom-local/
 # <<< loom-managed <<<
 
 # Repo Skills machine-local install metadata (absolute source path + timestamp)
 .claude/skills/repo/.install-local.json
+
+# Repo Skills Codex-side machine-local install metadata (never committed)
+.agents/skills/repo/.install-local.json

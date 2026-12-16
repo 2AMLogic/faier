@@ -21,41 +21,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CREATE_PR="$(cd "$SCRIPT_DIR/.." && pwd)/create-pr.sh"
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-NC='\033[0m'
+# shellcheck source=lib/assert.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
-TESTS_RUN=0
-TESTS_PASSED=0
-TESTS_FAILED=0
-
-assert_eq() {
-  local expected="$1" actual="$2" msg="$3"
-  TESTS_RUN=$((TESTS_RUN + 1))
-  if [[ "$expected" == "$actual" ]]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1))
-    echo -e "  ${GREEN}PASS${NC}: $msg"
-  else
-    TESTS_FAILED=$((TESTS_FAILED + 1))
-    echo -e "  ${RED}FAIL${NC}: $msg"
-    echo "    Expected: '$expected'"
-    echo "    Actual:   '$actual'"
-  fi
-}
-
-assert_contains() {
-  local haystack="$1" needle="$2" msg="$3"
-  TESTS_RUN=$((TESTS_RUN + 1))
-  if [[ "$haystack" == *"$needle"* ]]; then
-    TESTS_PASSED=$((TESTS_PASSED + 1))
-    echo -e "  ${GREEN}PASS${NC}: $msg"
-  else
-    TESTS_FAILED=$((TESTS_FAILED + 1))
-    echo -e "  ${RED}FAIL${NC}: $msg"
-    echo "    Looking for: '$needle'"
-    echo "    In output:   '$haystack'"
-  fi
-}
 
 if [[ ! -x "$CREATE_PR" ]]; then
   echo "ERROR: $CREATE_PR is not executable" >&2
@@ -108,6 +76,10 @@ chmod +x "$STUB_DIR/gh"
 # falls back to the origin-only-checkout rule.
 cat > "$STUB_DIR/daemon" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "forge journal-pr-opened" ]]; then
+  echo "$3" >> "$LOOM_TEST_STUB_DIR/created"
+  exit 0
+fi
 echo "error: unrecognized subcommand" >&2
 exit 2
 STUB
@@ -119,6 +91,8 @@ exit 0
 STUB
 chmod +x "$STUB_DIR/version-check-ok.sh"
 
+ln -s "$STUB_DIR/daemon" "$STUB_DIR/loom-daemon"
+export LOOM_TRACE_CONTEXT_FILE="$STUB_DIR/trace"
 export LOOM_TEST_STUB_DIR="$STUB_DIR"
 export PATH="$STUB_DIR:$PATH"
 export LOOM_FORGE_TYPE=github
@@ -126,7 +100,6 @@ export LOOM_VERSION_CHECK_SCRIPT="$STUB_DIR/version-check-ok.sh"
 export LOOM_DAEMON_SELF_BIN="$STUB_DIR/daemon"
 export LOOM_DAEMON_BIN="$STUB_DIR/daemon"
 export LOOM_GH_BIN="$STUB_DIR/gh"
-export LOOM_GH_NO_POLICY_LAUNCHER=1  # no host egress-policy launcher over the stub (#9995)
 export LOOM_WRITE_SCOPE_CACHE_DIR="$STUB_DIR/write-scope-cache"
 unset GH_REPO LOOM_REPO
 
@@ -141,6 +114,7 @@ reset_fixtures() {
   rm -f "$STUB_DIR"/gh-calls.log "$STUB_DIR"/create-err.txt "$STUB_DIR"/payload-*.json
   rm -f "$STUB_DIR"/default-fail "$STUB_DIR"/rest-fail "$STUB_DIR"/labels-fail
   : > "$STUB_DIR/gh-calls.log"
+  : > "$STUB_DIR/created"
 }
 
 run_create_pr() {
@@ -180,6 +154,8 @@ assert_eq '["loom:review-requested"]' "$(jq -c .labels "$STUB_DIR/payload-labels
 assert_contains "$STDERR" "$RATE_LIMIT_ERR" "T1: the GraphQL rejection is still surfaced on stderr"
 assert_contains "$STDERR" "#9226" "T1: stderr announces the REST retry"
 
+assert_eq "4242" "$(cat "$STUB_DIR/created")" "REST creation credited despite footer failure"
+
 # T2: explicit --base and --draft carry through to the REST payload.
 reset_fixtures
 echo "$RATE_LIMIT_ERR" > "$STUB_DIR/create-err.txt"
@@ -187,7 +163,7 @@ run_create_pr --title "t" --body "b" --head feature/issue-78 --base release --dr
 assert_eq "0" "$EXIT_CODE" "T2: rate-limited --draft create -> exit 0"
 assert_eq "release" "$(payload .base)" "T2: --base is used verbatim"
 assert_eq "true" "$(payload .draft)" "T2: --draft -> draft:true"
-assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq')" "T2: no default-branch lookup when --base is given"
+assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq \.default_branch')" "T2: no default-branch lookup when --base is given"
 assert_eq "0" "$(calls_matching '/labels')" "T2: no labels requested -> no labels POST"
 
 # T3/T4: a NON-rate-limit failure makes no REST call and keeps today's exit 1.
@@ -239,6 +215,7 @@ assert_eq "https://github.com/owner/repo/pull/1111" "$STDOUT" "T8: stdout is gh 
 assert_eq "0" "$(calls_matching 'api --method POST')" "T8: no REST POST on success"
 
 echo ""
+assert_eq "1111" "$(cat "$STUB_DIR/created")" "GraphQL creation credited despite footer failure"
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
   echo -e "${RED}$TESTS_FAILED test(s) failed${NC}"

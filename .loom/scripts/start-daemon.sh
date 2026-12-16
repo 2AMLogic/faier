@@ -6,31 +6,13 @@
 # surface is `.loom/bin/loom start|status|stop` (tmux pool). This wrapper
 # maps the legacy flags onto those subcommands.
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+
 # Find the repository root by looking for the .loom directory (handles
 # worktrees and the symlinked defaults/scripts source layout).
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
-
-REPO_ROOT=$(find_repo_root)
+REPO_ROOT="$(_find_workspace_root_from || true)"
 LOOM_BIN="$REPO_ROOT/.loom/bin/loom"
 
 if [[ -z "$REPO_ROOT" || ! -x "$LOOM_BIN" ]]; then
@@ -47,4 +29,10 @@ for arg in "$@"; do
     esac
 done
 
+# Headless (#11721): the raw daemon needs no tmux. A leading --headless, or a
+# missing tmux, delegates to loom-daemon-start.sh (backgrounds the daemon).
+if [[ "${1:-}" == --headless ]] || ! command -v tmux >/dev/null 2>&1; then
+    [[ "${1:-}" == --headless ]] && shift || echo "start-daemon.sh: no tmux; starting headless" >&2
+    exec "$REPO_ROOT/.loom/scripts/cli/loom-daemon-start.sh" "$@"
+fi
 exec "$LOOM_BIN" start "$@"
