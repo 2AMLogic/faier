@@ -12,6 +12,8 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-16
 
+- **PR #58**: feat(sparse/lu): allocation-free refactor reusing row pivots
+- **Issue #53** (closed): Sparse LU: allocation-free numeric refactor when changed values alter the pivot sequence
 - **PR #56**: feat(sparse): add per-call Par methods to Lu, Llt and Qr solves
 - **PR #55**: docs(readme): link upstream's canonical repository on Codeberg
 - **PR #52**: fix: backport row-major stride and zero-initial-guess solver fixes
