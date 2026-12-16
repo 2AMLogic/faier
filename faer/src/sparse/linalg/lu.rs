@@ -1653,10 +1653,11 @@ pub mod simplicial {
 	/// of the same symbolic structure, the pattern of the factors is the same
 	/// as well: `lu` is only written to, never grown.
 	///
-	/// a reused pivot is rejected when its magnitude is zero or is below
-	/// `pivot_tol` times the magnitude of the largest entry of its column, in
-	/// which case [`LuRefactorError::UnacceptablePivot`] is returned and the
-	/// contents of `lu` are unspecified.
+	/// a reused pivot is rejected if it is zero, its magnitude is below
+	/// `pivot_tol` times that of the largest entry of its column, or the step
+	/// produces non-finite values or an unusable reciprocal. in these cases
+	/// [`LuRefactorError::UnacceptablePivot`] is returned and the contents of
+	/// `lu` and `row_perm_inv` are unspecified.
 	///
 	/// # panics
 	/// panics if `row_perm` is not a permutation of `0..A.nrows()`.
@@ -1692,8 +1693,8 @@ pub mod simplicial {
 	///
 	/// when `fixed_pivots` is `Some(pivot_tol)`, the row pivots are read from
 	/// `row_perm` and reused instead of being selected by partial pivoting, and
-	/// `Ok(Some(j))` reports the step `j` of the first reused pivot that is
-	/// zero or below `pivot_tol` times the largest entry of its column.
+	/// `Ok(Some(j))` reports the first step `j` at which a reused pivot is
+	/// rejected.
 	fn numeric_lu<I: Index, T: ComplexField>(
 		row_perm: &mut [I],
 		row_perm_inv: &mut [I],
@@ -1728,7 +1729,8 @@ pub mod simplicial {
 		let (stack, _) = unsafe { stack.make_raw::<I>(m) };
 		marked.fill(I(0));
 		row_perm_inv.fill(I(n));
-		if fixed_pivots.is_some() {
+		let reuse_pivots = fixed_pivots.is_some();
+		if reuse_pivots {
 			// the reused pivots have to form a permutation of the rows
 			for (k, &p) in row_perm.iter().enumerate() {
 				let p = p.zx();
@@ -1816,6 +1818,9 @@ pub mod simplicial {
 			for i in xj {
 				let i = i.zx();
 				let xi = x[i].copy();
+				if reuse_pivots && !xi.is_finite() {
+					return Ok(Some(j));
+				}
 				if row_perm_inv[i] == I(n) {
 					let val = xi.abs();
 					if matches!(
@@ -1823,7 +1828,7 @@ pub mod simplicial {
 						None | Some(core::cmp::Ordering::Greater)
 					) {
 						col_max = val;
-						if fixed_pivots.is_none() {
+						if !reuse_pivots {
 							pivot_idx = i;
 						}
 					}
@@ -1836,15 +1841,15 @@ pub mod simplicial {
 			// a reused pivot row is always in the pattern of its column when
 			// the symbolic structure is unchanged. otherwise no pivot is
 			// available at this step, just like in a factorization from scratch
-			if pivot_idx == n
-				|| (fixed_pivots.is_some() && !xj.contains(&I(pivot_idx)))
-			{
+			if pivot_idx == n || (reuse_pivots && !xj.contains(&I(pivot_idx))) {
 				return Err(LuError::SymbolicSingular { index: j });
 			}
 			if let Some(pivot_tol) = fixed_pivots.as_ref() {
 				let pivot_abs = x[pivot_idx].copy().abs();
 				// a zero pivot is rejected whatever the tolerance
-				if pivot_abs == zero::<T::Real>()
+				if !pivot_abs.is_finite()
+					|| !col_max.is_finite()
+					|| pivot_abs == zero::<T::Real>()
 					|| pivot_abs < pivot_tol * col_max
 				{
 					return Ok(Some(j));
@@ -1852,6 +1857,12 @@ pub mod simplicial {
 			}
 			let x_piv = x[pivot_idx].copy();
 			let ref x_piv_inv = x_piv.recip();
+			// the triangular solve also uses the reciprocal of the pivot
+			if reuse_pivots
+				&& (!x_piv_inv.is_finite() || *x_piv_inv == zero::<T>())
+			{
+				return Ok(Some(j));
+			}
 			row_perm_inv[pivot_idx] = I(j);
 			lu.u_row_idx[u_pos] = I(j);
 			u_val[u_pos] = x_piv;
@@ -1864,8 +1875,12 @@ pub mod simplicial {
 				let i = i.zx();
 				let xi = x[i].copy();
 				if row_perm_inv[i] == I(n) {
+					let multiplier = xi * x_piv_inv;
+					if reuse_pivots && !multiplier.is_finite() {
+						return Ok(Some(j));
+					}
 					lu.l_row_idx[l_pos] = I(i);
-					l_val[l_pos] = xi * x_piv_inv;
+					l_val[l_pos] = multiplier;
 					l_pos += 1;
 				}
 				x[i] = zero::<T>();
@@ -1958,6 +1973,8 @@ pub struct NumericLu<I: Index, T> {
 	raw: NumericLuRaw<I, T>,
 	row_perm_fwd: alloc::vec::Vec<I>,
 	row_perm_inv: alloc::vec::Vec<I>,
+	// a failed factorization keeps the buffers for reuse but cannot be viewed
+	has_factors: bool,
 }
 impl<I: Index, T> Default for NumericLu<I, T> {
 	fn default() -> Self {
@@ -1972,15 +1989,16 @@ impl<I: Index, T> NumericLu<I, T> {
 			raw: NumericLuRaw::None,
 			row_perm_fwd: alloc::vec::Vec::new(),
 			row_perm_inv: alloc::vec::Vec::new(),
+			has_factors: false,
 		}
 	}
 }
 /// error that [`SymbolicLu::refactorize_numeric_lu`] can return
 #[derive(Copy, Clone, Debug)]
 pub enum LuRefactorError {
-	/// the row pivot reused at elimination step `index` is not acceptable: its
-	/// magnitude is zero, or is below `pivot_tol` times that of the largest
-	/// entry of its column
+	/// the row pivot reused at elimination step `index` is zero, its magnitude
+	/// is below `pivot_tol` times that of the largest entry of its column, or
+	/// the step produces non-finite values or an unusable reciprocal
 	UnacceptablePivot {
 		/// elimination step at which the reused pivot was rejected
 		index: usize,
@@ -2017,11 +2035,14 @@ impl<I: Index, T> Clone for LuRef<'_, I, T> {
 impl<'a, I: Index, T> LuRef<'a, I, T> {
 	/// creates $LU$ factors from their components
 	///
-	/// # safety
-	/// the numeric part must be the output of
-	/// [`SymbolicLu::factorize_numeric_lu`], called with a matrix having the
-	/// same symbolic structure as the one used to create `symbolic`
+	/// the numeric part must come from a successful factorization using
+	/// `symbolic` and a matrix with the corresponding symbolic structure.
+	///
+	/// # panics
+	/// panics if `numeric` has no completed factorization or the symbolic and
+	/// numeric factorization variants differ.
 	#[inline]
+	#[track_caller]
 	pub fn new_unchecked(
 		symbolic: &'a SymbolicLu<I>,
 		numeric: &'a NumericLu<I, T>,
@@ -2033,6 +2054,10 @@ impl<'a, I: Index, T> LuRef<'a, I, T> {
 			},
 			_ => panic!("incompatible symbolic and numeric variants"),
 		}
+		assert!(
+			numeric.has_factors,
+			"numeric holds no completed factorization"
+		);
 		Self { symbolic, numeric }
 	}
 
@@ -2268,8 +2293,8 @@ impl<I: Index> SymbolicLu<I> {
 	/// ones.
 	///
 	/// the symbolic structure of $A$ must be the one `numeric` was factorized
-	/// with, and `numeric` must hold the result of a previous call to
-	/// [`factorize_numeric_lu`](Self::factorize_numeric_lu) on `self`. the
+	/// with. on the simplicial path, prepare `numeric` with a successful call
+	/// to [`factorize_numeric_lu`](Self::factorize_numeric_lu) on `self`. the
 	/// required workspace is the same.
 	///
 	/// since the row and column permutations are those of the previous
@@ -2285,18 +2310,21 @@ impl<I: Index> SymbolicLu<I> {
 	/// times that of the largest entry of its column (after the eliminations of
 	/// the previous steps), which bounds the entries of that column of $L$ by
 	/// $1 / \text{pivot_tol}$. `pivot_tol` is expected to be in $[0, 1]$: $0$
-	/// accepts every nonzero pivot, and $1$ requires the reused pivot to be the
-	/// largest entry of its column.
+	/// disables the relative magnitude check, and $1$ requires the reused
+	/// pivot to be the largest entry of its column. zero pivots, non-finite
+	/// values, and pivots without a finite, nonzero reciprocal are rejected
+	/// regardless of the tolerance.
 	///
-	/// a rejected pivot is reported as [`LuRefactorError::UnacceptablePivot`],
-	/// and the contents of `numeric` are then unspecified.
-	/// [`factorize_numeric_lu`](Self::factorize_numeric_lu) computes a
-	/// factorization with newly selected pivots instead, at the cost of
-	/// possibly allocating.
+	/// a rejected pivot is reported as [`LuRefactorError::UnacceptablePivot`].
+	/// after an error, call
+	/// [`factorize_numeric_lu`](Self::factorize_numeric_lu) with the same
+	/// storage to compute a new factorization. it selects new pivots and may
+	/// allocate.
 	///
 	/// # panics
-	/// panics if `numeric` holds no simplicial factorization whose row pivots
-	/// could be reused, for example if it is new.
+	/// panics on the simplicial path if `numeric` holds no completed
+	/// simplicial factorization, for example if it is new or the last attempt
+	/// failed.
 	///
 	/// # example
 	/// ```
@@ -2381,13 +2409,16 @@ impl<I: Index> SymbolicLu<I> {
 		match &self.raw {
 			SymbolicLuRaw::Simplicial { nrows, ncols } => {
 				assert!(all(A.nrows() == *nrows, A.ncols() == *ncols));
-				let NumericLuRaw::Simplicial(lu) = &mut numeric.raw else {
+				let (true, NumericLuRaw::Simplicial(lu)) =
+					(numeric.has_factors, &mut numeric.raw)
+				else {
 					panic!(
 						"refactorize_numeric_lu: numeric holds no \
 						 factorization whose row pivots could be reused; call \
 						 factorize_numeric_lu first"
 					);
 				};
+				numeric.has_factors = false;
 				simplicial::refactorize_simplicial_numeric_lu(
 					&mut numeric.row_perm_fwd,
 					&mut numeric.row_perm_inv,
@@ -2404,6 +2435,7 @@ impl<I: Index> SymbolicLu<I> {
 					.map_err(LuRefactorError::Lu);
 			},
 		}
+		numeric.has_factors = true;
 		Ok(LuRef::new_unchecked(self, numeric))
 	}
 
@@ -2421,6 +2453,7 @@ impl<I: Index> SymbolicLu<I> {
 		stack: &mut MemStack,
 		params: Spec<PartialPivLuParams, T>,
 	) -> Result<LuRef<'out, I, T>, LuError> {
+		numeric.has_factors = false;
 		if matches!(self.raw, SymbolicLuRaw::Simplicial { .. })
 			&& !matches!(numeric.raw, NumericLuRaw::Simplicial(_))
 		{
@@ -2501,6 +2534,7 @@ impl<I: Index> SymbolicLu<I> {
 			},
 			_ => unreachable!(),
 		}
+		numeric.has_factors = true;
 		Ok(LuRef::new_unchecked(self, numeric))
 	}
 }

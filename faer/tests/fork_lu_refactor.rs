@@ -11,8 +11,8 @@
 //! - on the simplicial path, a refactorization with changed values that fresh
 //!   pivoting would pivot differently allocates nothing (reallocations
 //!   included) and still solves the changed system;
-//! - a reused pivot that is too small, or zero, is reported, and the caller can
-//!   fall back to `factorize_numeric_lu`;
+//! - zero pivots, pivots below tolerance, and overflow are reported, and the
+//!   caller can fall back to `factorize_numeric_lu` with the same storage;
 //! - the refactor agrees with a fresh factorization on random real and complex
 //!   matrices;
 //! - the supernodal path re-pivots like `factorize_numeric_lu`, as documented.
@@ -324,17 +324,30 @@ fn refactor_reports_an_unacceptable_reused_pivot() {
 		symbolic
 			.factorize_numeric_lu_scratch::<f64>(Par::Seq, Default::default()),
 	);
-	let mut stack = MemStack::new(&mut mem);
+	let stack = MemStack::new(&mut mem);
 	let lu = symbolic
 		.factorize_numeric_lu(
 			&mut numeric,
 			a0,
 			Par::Seq,
-			&mut stack,
+			stack,
 			Default::default(),
 		)
 		.unwrap();
 	let initial_perm = row_perm(lu);
+
+	// a zero tolerance accepts this small pivot
+	let lu = symbolic
+		.refactorize_numeric_lu(
+			&mut numeric,
+			a1,
+			0.0,
+			Par::Seq,
+			stack,
+			Default::default(),
+		)
+		.unwrap();
+	assert_eq!(row_perm(lu), initial_perm);
 
 	// the reused pivot of the first step is 1e-9 where its column holds 5
 	let err = symbolic
@@ -343,7 +356,7 @@ fn refactor_reports_an_unacceptable_reused_pivot() {
 			a1,
 			0.1,
 			Par::Seq,
-			&mut stack,
+			stack,
 			Default::default(),
 		)
 		.unwrap_err();
@@ -352,32 +365,24 @@ fn refactor_reports_an_unacceptable_reused_pivot() {
 		LuRefactorError::UnacceptablePivot { index: 0 }
 	));
 
-	// a zero tolerance accepts every nonzero pivot, however small
-	let lu = symbolic
-		.refactorize_numeric_lu(
-			&mut numeric,
-			a1,
-			0.0,
-			Par::Seq,
-			&mut stack,
-			Default::default(),
-		)
-		.unwrap();
-	assert_eq!(row_perm(lu), initial_perm);
+	let exposes_factors =
+		std::panic::catch_unwind(|| LuRef::new_unchecked(&symbolic, &numeric));
+	assert!(exposes_factors.is_err(), "partial factors are accessible");
 
-	// the caller falls back to a factorization that selects new pivots: the
-	// other row of the first column becomes the first pivot
+	// fall back immediately using the same storage and scratch
 	let lu = symbolic
 		.factorize_numeric_lu(
 			&mut numeric,
 			a1,
 			Par::Seq,
-			&mut stack,
+			stack,
 			Default::default(),
 		)
 		.unwrap();
 	assert_ne!(row_perm(lu), initial_perm);
 	assert_eq!(row_perm(lu)[0], 1);
+	let (fwd, inv) = lu.row_perm().arrays();
+	PermRef::new_checked(fwd, inv, 4);
 	assert!(relative_residual(&symbolic, a1, lu, &rhs, false) < RESIDUAL_TOL);
 
 	// and those pivots suit the new values, so the refactor works again
@@ -387,7 +392,7 @@ fn refactor_reports_an_unacceptable_reused_pivot() {
 			a1,
 			0.1,
 			Par::Seq,
-			&mut stack,
+			stack,
 			Default::default(),
 		)
 		.unwrap();
@@ -407,27 +412,28 @@ fn refactor_reports_a_zero_reused_pivot() {
 		symbolic
 			.factorize_numeric_lu_scratch::<f64>(Par::Seq, Default::default()),
 	);
-	let mut stack = MemStack::new(&mut mem);
-	symbolic
-		.factorize_numeric_lu(
-			&mut numeric,
-			a0,
-			Par::Seq,
-			&mut stack,
-			Default::default(),
-		)
-		.unwrap();
-	let initial_perm = row_perm(LuRef::new_unchecked(&symbolic, &numeric));
+	let stack = MemStack::new(&mut mem);
 
 	// whatever the tolerance, a zero pivot is reported rather than divided by
 	for pivot_tol in [0.0, 0.1] {
+		let lu = symbolic
+			.factorize_numeric_lu(
+				&mut numeric,
+				a0,
+				Par::Seq,
+				stack,
+				Default::default(),
+			)
+			.unwrap();
+		assert_eq!(row_perm(lu)[0], 0);
+
 		let err = symbolic
 			.refactorize_numeric_lu(
 				&mut numeric,
 				a1,
 				pivot_tol,
 				Par::Seq,
-				&mut stack,
+				stack,
 				Default::default(),
 			)
 			.unwrap_err();
@@ -441,12 +447,126 @@ fn refactor_reports_a_zero_reused_pivot() {
 			&mut numeric,
 			a1,
 			Par::Seq,
-			&mut stack,
+			stack,
 			Default::default(),
 		)
 		.unwrap();
 	assert_eq!(row_perm(lu)[0], 1);
-	assert_ne!(row_perm(lu), initial_perm);
+}
+
+#[test]
+fn refactor_rejects_a_pivot_that_overflows_during_elimination() {
+	check_rejected_finite_refactor(
+		&[5e307, 1e308, 1e308, 3e307],
+		0.1,
+		1,
+		[5e307, 3.2e307],
+		[0.2, 0.4],
+	);
+}
+
+#[test]
+fn refactor_rejects_a_pivot_whose_reciprocal_overflows() {
+	check_rejected_finite_refactor(
+		&[5e-309, 1e-308, 0.0, 1.0],
+		0.1,
+		0,
+		[5e-309, 1e-308],
+		[1.0, 0.0],
+	);
+}
+
+#[test]
+fn refactor_rejects_a_nonfinite_multiplier_with_a_finite_reciprocal() {
+	check_rejected_finite_refactor(
+		&[1e-150, 1e160, 1.0, 1.0],
+		0.0,
+		0,
+		[1.0, 1.0],
+		[0.0, 1.0],
+	);
+}
+
+fn check_rejected_finite_refactor(
+	values: &[f64; 4],
+	pivot_tol: f64,
+	rejected_step: usize,
+	rhs: [f64; 2],
+	expected: [f64; 2],
+) {
+	let pattern = SymbolicSparseColMatRef::new_checked(
+		2,
+		2,
+		&[0, 2, 4],
+		None,
+		&[0, 1, 0, 1],
+	);
+	let initial = SparseColMatRef::new(pattern, &[2.0, 1.0, 1.0, 2.0]);
+	let changed = SparseColMatRef::new(pattern, values);
+	let symbolic = factorize_symbolic_lu(
+		pattern,
+		LuColOrdering::Identity,
+		LuSymbolicParams {
+			supernodal_flop_ratio_threshold:
+				SupernodalThreshold::FORCE_SIMPLICIAL,
+			..Default::default()
+		},
+	)
+	.unwrap();
+	let mut numeric = NumericLu::new();
+	let mut mem = MemBuffer::new(
+		symbolic
+			.factorize_numeric_lu_scratch::<f64>(Par::Seq, Default::default()),
+	);
+	let stack = MemStack::new(&mut mem);
+	let lu = symbolic
+		.factorize_numeric_lu(
+			&mut numeric,
+			initial,
+			Par::Seq,
+			stack,
+			Default::default(),
+		)
+		.unwrap();
+	assert_eq!(row_perm(lu), [0, 1]);
+
+	let err = symbolic
+		.refactorize_numeric_lu(
+			&mut numeric,
+			changed,
+			pivot_tol,
+			Par::Seq,
+			stack,
+			Default::default(),
+		)
+		.unwrap_err();
+	assert!(matches!(
+		err,
+		LuRefactorError::UnacceptablePivot { index } if index == rejected_step
+	));
+
+	let lu = symbolic
+		.factorize_numeric_lu(
+			&mut numeric,
+			changed,
+			Par::Seq,
+			stack,
+			Default::default(),
+		)
+		.unwrap();
+	assert_eq!(row_perm(lu), [1, 0]);
+	let mut solution = Mat::from_fn(2, 1, |i, _| rhs[i]);
+	let mut solve_mem =
+		MemBuffer::new(symbolic.solve_in_place_scratch::<f64>(1, Par::Seq));
+	lu.solve_in_place_with_conj(
+		Conj::No,
+		solution.as_mut(),
+		Par::Seq,
+		MemStack::new(&mut solve_mem),
+	);
+	for i in 0..2 {
+		assert!((solution[(i, 0)] - expected[i]).abs() < RESIDUAL_TOL);
+	}
 }
 
 /// small deterministic LCG so the test needs no rng dependency
