@@ -1640,6 +1640,69 @@ pub mod simplicial {
 		col_perm: PermRef<'_, I>,
 		stack: &mut MemStack,
 	) -> Result<(), LuError> {
+		numeric_lu(row_perm, row_perm_inv, lu, A, col_perm, None, stack)?;
+		Ok(())
+	}
+
+	/// computes the numeric values of the $LU$ factors of the matrix $A$ for
+	/// the row pivots in `row_perm`, which are reused as they are instead of
+	/// being chosen from the values of $A$, and stores them in `lu` and
+	/// `row_perm_inv`. `row_perm` is left unchanged.
+	///
+	/// since the row pivots are those of a previous factorization of a matrix
+	/// of the same symbolic structure, the pattern of the factors is the same
+	/// as well: `lu` is only written to, never grown.
+	///
+	/// a reused pivot is rejected when its magnitude is zero or is below
+	/// `pivot_tol` times the magnitude of the largest entry of its column, in
+	/// which case [`LuRefactorError::UnacceptablePivot`] is returned and the
+	/// contents of `lu` are unspecified.
+	///
+	/// # panics
+	/// panics if `row_perm` is not a permutation of `0..A.nrows()`.
+	#[track_caller]
+	pub fn refactorize_simplicial_numeric_lu<I: Index, T: ComplexField>(
+		row_perm: &mut [I],
+		row_perm_inv: &mut [I],
+		lu: &mut SimplicialLu<I, T>,
+		A: SparseColMatRef<'_, I, T>,
+		col_perm: PermRef<'_, I>,
+		pivot_tol: T::Real,
+		stack: &mut MemStack,
+	) -> Result<(), LuRefactorError> {
+		match numeric_lu(
+			row_perm,
+			row_perm_inv,
+			lu,
+			A,
+			col_perm,
+			Some(pivot_tol),
+			stack,
+		) {
+			Ok(None) => Ok(()),
+			Ok(Some(index)) => {
+				Err(LuRefactorError::UnacceptablePivot { index })
+			},
+			Err(err) => Err(LuRefactorError::Lu(err)),
+		}
+	}
+
+	/// computes the numeric values of the $LU$ factors of the matrix $A$ and
+	/// stores them in `lu` and `row_perm`/`row_perm_inv`.
+	///
+	/// when `fixed_pivots` is `Some(pivot_tol)`, the row pivots are read from
+	/// `row_perm` and reused instead of being selected by partial pivoting, and
+	/// `Ok(Some(j))` reports the step `j` of the first reused pivot that is
+	/// zero or below `pivot_tol` times the largest entry of its column.
+	fn numeric_lu<I: Index, T: ComplexField>(
+		row_perm: &mut [I],
+		row_perm_inv: &mut [I],
+		lu: &mut SimplicialLu<I, T>,
+		A: SparseColMatRef<'_, I, T>,
+		col_perm: PermRef<'_, I>,
+		fixed_pivots: Option<T::Real>,
+		stack: &mut MemStack,
+	) -> Result<Option<usize>, LuError> {
 		let I = I::truncate;
 		assert!(all(
 			A.nrows() == row_perm.len(),
@@ -1665,6 +1728,21 @@ pub mod simplicial {
 		let (stack, _) = unsafe { stack.make_raw::<I>(m) };
 		marked.fill(I(0));
 		row_perm_inv.fill(I(n));
+		if fixed_pivots.is_some() {
+			// the reused pivots have to form a permutation of the rows
+			for (k, &p) in row_perm.iter().enumerate() {
+				let p = p.zx();
+				assert!(p < n, "reused row pivots: row {p} is out of range");
+				assert!(
+					row_perm_inv[p] == I(n),
+					"reused row pivots: row {p} is the pivot of steps {} and \
+					 {k}",
+					row_perm_inv[p].zx()
+				);
+				row_perm_inv[p] = I(k);
+			}
+			row_perm_inv.fill(I(n));
+		}
 		let mut l_pos = 0usize;
 		let mut u_pos = 0usize;
 		lu.l_col_ptr[0] = I(0);
@@ -1725,19 +1803,29 @@ pub mod simplicial {
 			)?;
 			let l_val = &mut *lu.l_val;
 			let u_val = &mut *lu.u_val;
-			let mut pivot_idx = n;
-			let mut pivot_val = -one::<T::Real>();
+			// largest magnitude among the rows that are not pivoted yet. it is
+			// the magnitude of the selected pivot, or the reference a reused
+			// pivot is judged against
+			let mut col_max = -one::<T::Real>();
+			// selected: the row of the largest entry. reused: prescribed by
+			// `row_perm`, and looked up in the pattern of the column below
+			let mut pivot_idx = match fixed_pivots {
+				Some(_) => row_perm[j].zx(),
+				None => n,
+			};
 			for i in xj {
 				let i = i.zx();
 				let xi = x[i].copy();
 				if row_perm_inv[i] == I(n) {
 					let val = xi.abs();
 					if matches!(
-						val.partial_cmp(&pivot_val),
+						val.partial_cmp(&col_max),
 						None | Some(core::cmp::Ordering::Greater)
 					) {
-						pivot_idx = i;
-						pivot_val = val;
+						col_max = val;
+						if fixed_pivots.is_none() {
+							pivot_idx = i;
+						}
 					}
 				} else {
 					lu.u_row_idx[u_pos] = row_perm_inv[i];
@@ -1745,8 +1833,22 @@ pub mod simplicial {
 					u_pos += 1;
 				}
 			}
-			if pivot_idx == n {
+			// a reused pivot row is always in the pattern of its column when
+			// the symbolic structure is unchanged. otherwise no pivot is
+			// available at this step, just like in a factorization from scratch
+			if pivot_idx == n
+				|| (fixed_pivots.is_some() && !xj.contains(&I(pivot_idx)))
+			{
 				return Err(LuError::SymbolicSingular { index: j });
+			}
+			if let Some(pivot_tol) = fixed_pivots.as_ref() {
+				let pivot_abs = x[pivot_idx].copy().abs();
+				// a zero pivot is rejected whatever the tolerance
+				if pivot_abs == zero::<T::Real>()
+					|| pivot_abs < pivot_tol * col_max
+				{
+					return Ok(Some(j));
+				}
 			}
 			let x_piv = x[pivot_idx].copy();
 			let ref x_piv_inv = x_piv.recip();
@@ -1778,7 +1880,7 @@ pub mod simplicial {
 		}
 		lu.nrows = m;
 		lu.ncols = n;
-		Ok(())
+		Ok(None)
 	}
 }
 /// tuning parameters for the $LU$ symbolic factorization
@@ -1871,6 +1973,33 @@ impl<I: Index, T> NumericLu<I, T> {
 			row_perm_fwd: alloc::vec::Vec::new(),
 			row_perm_inv: alloc::vec::Vec::new(),
 		}
+	}
+}
+/// error that [`SymbolicLu::refactorize_numeric_lu`] can return
+#[derive(Copy, Clone, Debug)]
+pub enum LuRefactorError {
+	/// the row pivot reused at elimination step `index` is not acceptable: its
+	/// magnitude is zero, or is below `pivot_tol` times that of the largest
+	/// entry of its column
+	UnacceptablePivot {
+		/// elimination step at which the reused pivot was rejected
+		index: usize,
+	},
+	/// error of the factorization itself. a reused pivot row that is missing
+	/// from the pattern of its column is reported as
+	/// [`LuError::SymbolicSingular`], like in a factorization from scratch
+	Lu(LuError),
+}
+impl core::fmt::Display for LuRefactorError {
+	#[inline]
+	fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+		core::fmt::Debug::fmt(self, f)
+	}
+}
+impl core::error::Error for LuRefactorError {}
+impl From<LuError> for LuRefactorError {
+	fn from(value: LuError) -> Self {
+		Self::Lu(value)
 	}
 }
 /// sparse $LU$ factorization wrapper
@@ -2121,7 +2250,168 @@ impl<I: Index> SymbolicLu<I> {
 		self.solve_in_place_scratch::<T>(rhs_ncols, par)
 	}
 
+	/// whether the numerical $LU$ factorization is simplicial, as opposed to
+	/// supernodal.
+	///
+	/// this is the only path on which
+	/// [`refactorize_numeric_lu`](Self::refactorize_numeric_lu) reuses the row
+	/// pivots of a previous factorization without allocating. the choice
+	/// between the two is made by [`factorize_symbolic_lu`], and
+	/// [`SupernodalThreshold::FORCE_SIMPLICIAL`] forces the simplicial one.
+	#[inline]
+	pub fn is_simplicial(&self) -> bool {
+		matches!(self.raw, SymbolicLuRaw::Simplicial { .. })
+	}
+
+	/// computes a numerical $LU$ factorization of $A$ with the row pivots of
+	/// the factorization already stored in `numeric`, without choosing new
+	/// ones.
+	///
+	/// the symbolic structure of $A$ must be the one `numeric` was factorized
+	/// with, and `numeric` must hold the result of a previous call to
+	/// [`factorize_numeric_lu`](Self::factorize_numeric_lu) on `self`. the
+	/// required workspace is the same.
+	///
+	/// since the row and column permutations are those of the previous
+	/// factorization, so is the pattern of the factors. on the simplicial path
+	/// (see [`is_simplicial`](Self::is_simplicial)), where the storage of the
+	/// factors is only ever grown, this means that nothing is allocated. on
+	/// the supernodal path the row pivots cannot be reused, and this is
+	/// equivalent to [`factorize_numeric_lu`](Self::factorize_numeric_lu):
+	/// pivots are selected anew and the storage may grow.
+	///
+	/// partial pivoting is what bounds the entries of $L$, so each reused
+	/// pivot is checked instead: its magnitude must be at least `pivot_tol`
+	/// times that of the largest entry of its column (after the eliminations of
+	/// the previous steps), which bounds the entries of that column of $L$ by
+	/// $1 / \text{pivot_tol}$. `pivot_tol` is expected to be in $[0, 1]$: $0$
+	/// accepts every nonzero pivot, and $1$ requires the reused pivot to be the
+	/// largest entry of its column.
+	///
+	/// a rejected pivot is reported as [`LuRefactorError::UnacceptablePivot`],
+	/// and the contents of `numeric` are then unspecified.
+	/// [`factorize_numeric_lu`](Self::factorize_numeric_lu) computes a
+	/// factorization with newly selected pivots instead, at the cost of
+	/// possibly allocating.
+	///
+	/// # panics
+	/// panics if `numeric` holds no simplicial factorization whose row pivots
+	/// could be reused, for example if it is new.
+	///
+	/// # example
+	/// ```
+	/// use faer::Par;
+	/// use faer::dyn_stack::{MemBuffer, MemStack};
+	/// use faer::sparse::linalg::lu::{
+	/// 	LuColOrdering, LuRefactorError, LuSymbolicParams, NumericLu,
+	/// 	factorize_symbolic_lu,
+	/// };
+	/// use faer::sparse::{SparseColMat, Triplet};
+	///
+	/// // two matrices with the same pattern and different values
+	/// let pattern: [(usize, usize); 6] =
+	/// 	[(0, 0), (1, 0), (0, 1), (1, 1), (1, 2), (2, 2)];
+	/// let matrix = |values: &[f64]| {
+	/// 	let triplets = pattern
+	/// 		.iter()
+	/// 		.zip(values)
+	/// 		.map(|(&(i, j), &v)| Triplet::new(i, j, v))
+	/// 		.collect::<Vec<_>>();
+	/// 	SparseColMat::try_new_from_triplets(3, 3, &triplets).unwrap()
+	/// };
+	/// let a0 = matrix(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+	/// let a1 = matrix(&[6.0, 5.0, 4.0, 3.0, 2.0, 1.0]);
+	///
+	/// let symbolic = factorize_symbolic_lu(
+	/// 	a0.symbolic(),
+	/// 	LuColOrdering::Colamd,
+	/// 	LuSymbolicParams::default(),
+	/// )
+	/// .unwrap();
+	/// let mut numeric = NumericLu::new();
+	/// let mut mem = MemBuffer::new(
+	/// 	symbolic
+	/// 		.factorize_numeric_lu_scratch::<f64>(Par::Seq, Default::default()),
+	/// );
+	/// let mut stack = MemStack::new(&mut mem);
+	/// symbolic
+	/// 	.factorize_numeric_lu(
+	/// 		&mut numeric,
+	/// 		a0.as_ref(),
+	/// 		Par::Seq,
+	/// 		&mut stack,
+	/// 		Default::default(),
+	/// 	)
+	/// 	.unwrap();
+	///
+	/// let pivot_tol = 0.1;
+	/// let lu = match symbolic.refactorize_numeric_lu(
+	/// 	&mut numeric,
+	/// 	a1.as_ref(),
+	/// 	pivot_tol,
+	/// 	Par::Seq,
+	/// 	&mut stack,
+	/// 	Default::default(),
+	/// ) {
+	/// 	// the row pivots were reused, and nothing was allocated
+	/// 	Ok(lu) => lu,
+	/// 	// the reused pivots do not suit the new values: select new ones
+	/// 	Err(LuRefactorError::UnacceptablePivot { .. }) => symbolic
+	/// 		.factorize_numeric_lu(
+	/// 			&mut numeric,
+	/// 			a1.as_ref(),
+	/// 			Par::Seq,
+	/// 			&mut stack,
+	/// 			Default::default(),
+	/// 		)
+	/// 		.unwrap(),
+	/// 	Err(LuRefactorError::Lu(err)) => panic!("{err}"),
+	/// };
+	/// ```
+	#[track_caller]
+	pub fn refactorize_numeric_lu<'out, T: ComplexField>(
+		&'out self,
+		numeric: &'out mut NumericLu<I, T>,
+		A: SparseColMatRef<'_, I, T>,
+		pivot_tol: T::Real,
+		par: Par,
+		stack: &mut MemStack,
+		params: Spec<PartialPivLuParams, T>,
+	) -> Result<LuRef<'out, I, T>, LuRefactorError> {
+		match &self.raw {
+			SymbolicLuRaw::Simplicial { nrows, ncols } => {
+				assert!(all(A.nrows() == *nrows, A.ncols() == *ncols));
+				let NumericLuRaw::Simplicial(lu) = &mut numeric.raw else {
+					panic!(
+						"refactorize_numeric_lu: numeric holds no \
+						 factorization whose row pivots could be reused; call \
+						 factorize_numeric_lu first"
+					);
+				};
+				simplicial::refactorize_simplicial_numeric_lu(
+					&mut numeric.row_perm_fwd,
+					&mut numeric.row_perm_inv,
+					lu,
+					A,
+					self.col_perm(),
+					pivot_tol,
+					stack,
+				)?;
+			},
+			SymbolicLuRaw::Supernodal(_) => {
+				return self
+					.factorize_numeric_lu(numeric, A, par, stack, params)
+					.map_err(LuRefactorError::Lu);
+			},
+		}
+		Ok(LuRef::new_unchecked(self, numeric))
+	}
+
 	/// computes a numerical $LU$ factorization of $A$
+	///
+	/// to refactorize a matrix of the same symbolic structure with the row
+	/// pivots of a previous factorization, see
+	/// [`refactorize_numeric_lu`](Self::refactorize_numeric_lu).
 	#[track_caller]
 	pub fn factorize_numeric_lu<'out, T: ComplexField>(
 		&'out self,
