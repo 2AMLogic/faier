@@ -12,3 +12,9 @@ guide. Hygiene commands apply safe, reversible fixes by default and report each
 change; run with `--ask` to review first, and `--prune` to allow irreversible
 removals. Managed by `install.sh` — edit outside the markers only.
 <!-- END REPO-SKILLS -->
+
+## Direction
+
+Where this project is going, and what is next, is in [`ROADMAP.md`](ROADMAP.md).
+Read it before proposing or planning work. `WORK_PLAN.md` is a generated
+snapshot of the tracker, not direction.
