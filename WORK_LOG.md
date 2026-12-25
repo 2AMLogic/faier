@@ -10,6 +10,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #71**: fix(evd): report non-finite input to the self-adjoint eigensolver at once
+- **Issue #69** (closed): Self-adjoint eigensolver: report NaN or infinite input at once, as the SVD and QZ already do
+
 ### 2026-12-21
 
 - **PR #64**: docs: write the roadmap

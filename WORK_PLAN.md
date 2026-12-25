@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T14:15:24Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T23:39:19Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -36,14 +36,13 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-_None._
+- **#66**: Run the documentation examples in CI: nextest skips doctests and no other job runs them — open PR #68 (draft)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
-- **#66**: Run the documentation examples in CI: nextest skips doctests and no other job runs them
-- **#69**: Self-adjoint eigensolver: report NaN or infinite input at once, as the SVD and QZ already do
+_None._
 
 ## PRs Awaiting Review
 
@@ -63,7 +62,6 @@ Issues carrying `loom:curated`.
 
 - **#48**: Repair both enabled release-plz owner checks after the organization transfer *(curated)* *(held)*
 - **#66**: Run the documentation examples in CI: nextest skips doctests and no other job runs them *(curated)*
-- **#69**: Self-adjoint eigensolver: report NaN or infinite input at once, as the SVD and QZ already do *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -81,11 +79,11 @@ _None._
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 1 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 3 |
+| Curated | 2 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->
