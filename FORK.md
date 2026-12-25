@@ -106,7 +106,7 @@ Example values: `X.Y.Z` is the new upstream version; `NEW` stands for the tag `f
 
      After the merge, check that the other manifests agree with the chosen versions: the `faier` dependency in `faer-ffi/Cargo.toml` (`version = "..."`), the `faier` dependency in `faer-no-std-test/Cargo.toml` (path only today; if upstream adds a `version`, it must match), and the `faier-traits` `version = "..."` requirement in `faer/Cargo.toml`. Then `cargo metadata --format-version 1 >/dev/null` must succeed, and `grep -A1 'name = "faier' Cargo.lock` must show only the chosen versions. Let cargo regenerate `Cargo.lock`; do not hand-edit it.
 
-5. **Test.** Run the fork regression tests above, then the usual checks: `cargo +nightly-2026-06-09 fmt --all -- --check` (the toolchain `code-quality.yml` pins; `rustfmt.toml` needs a nightly rustfmt, and CI fails on any diff), `cargo clippy --workspace`, and `cargo test -p faier` (or `cargo nextest run`, which CI uses). Every fork test must still pass.
+5. **Test.** Run the fork regression tests above, then the usual checks: `cargo +nightly-2026-06-09 fmt --all -- --check` (the toolchain `code-quality.yml` pins; `rustfmt.toml` needs a nightly rustfmt, and CI fails on any diff), `cargo clippy --workspace`, and `cargo test -p faier` (or `cargo nextest run`, which CI uses, together with `cargo test --doc -p faier -p faier-traits --features=unstable`, because nextest does not run the documentation examples). Every fork test must still pass.
 
 6. **Update this file.**
    - Under **Upstream base**, record the new tag and its commit SHA (`git rev-parse --short 'faer-vX.Y.Z^{commit}'`).

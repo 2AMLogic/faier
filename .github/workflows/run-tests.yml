@@ -132,3 +132,6 @@ jobs:
         with:
           name: lcov
           path: lcov.info
+
+      - name: Test documentation examples (cargo nextest skips doctests)
+        run: cargo test --doc -p faier -p faier-traits --features=unstable
