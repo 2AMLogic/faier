@@ -143,11 +143,27 @@ pub fn self_adjoint_evd_scratch<T: ComplexField>(
 		]),
 	])
 }
+/// a non-finite entry never passes a deflation test, so the tridiagonal solvers
+/// would run out their iteration limit or return meaningless eigenvalues
+fn check_finite_tridiagonal<T: RealField>(
+	diag: ColRef<'_, T, usize, ContiguousFwd>,
+	offdiag: ColRef<'_, T, usize, ContiguousFwd>,
+) -> Result<(), EvdError> {
+	for i in 0..diag.nrows() {
+		if !(diag[i].is_finite() && offdiag[i].is_finite()) {
+			return Err(EvdError::NoConvergence);
+		}
+	}
+	Ok(())
+}
+
 /// computes the matrix $A$'s eigendecomposition, assuming it is tridiagonal and
 /// self-adjoint
 ///
 /// the eigenvalues are stored in $S$, and the eigenvectors in $U$ such that the
 /// eigenvalues are sorted in nondecreasing order
+///
+/// returns [`EvdError::NoConvergence`] if the input has a non-finite entry
 pub fn tridiagonal_self_adjoint_evd<T: ComplexField>(
 	diag: DiagRef<'_, T>,
 	subdiag: DiagRef<'_, T>,
@@ -184,6 +200,7 @@ pub fn tridiagonal_self_adjoint_evd<T: ComplexField>(
 			real_offdiag[i] = zero();
 		}
 	}
+	check_finite_tridiagonal(real_diag.rb(), real_offdiag.rb())?;
 	let mut s = s;
 	let mut u = match u {
 		Some(u) => u,
@@ -267,6 +284,8 @@ pub fn tridiagonal_self_adjoint_evd<T: ComplexField>(
 /// eigenvalues are sorted in nondecreasing order
 ///
 /// only the lower triangular half of $A$ is accessed
+///
+/// returns [`EvdError::NoConvergence`] if that half has a non-finite entry
 pub fn self_adjoint_evd<T: ComplexField>(
 	A: MatRef<'_, T>,
 	s: DiagMut<'_, T>,
@@ -341,6 +360,8 @@ pub fn self_adjoint_evd<T: ComplexField>(
 			offdiag[i] = zero();
 		}
 	}
+	// this also catches overflow during the reduction
+	check_finite_tridiagonal(diag.rb(), offdiag.rb())?;
 	let mut s = s;
 	let mut u = match u {
 		Some(u) => u,
@@ -1492,5 +1513,34 @@ mod self_adjoint_tests {
 		let pinv = mat.self_adjoint_eigen(Side::Lower).unwrap().pseudoinverse();
 		let err = &mat * &pinv - Mat::<f64>::identity(n, n);
 		assert!(err.norm_max() < 1e-10);
+	}
+}
+
+#[cfg(test)]
+mod self_adjoint_nonfinite_tests {
+	use super::tridiag_evd::QR_SWEEPS;
+	use crate::{Mat, Side};
+
+	/// `Err` alone does not show that the input was rejected up front, since
+	/// the QR loop also ends in `Err` when it runs out its iteration limit, so
+	/// count the sweeps
+	#[test]
+	fn values_only_nonfinite_input_never_enters_the_qr_loop() {
+		let n = 1000;
+		let mut a = Mat::<f64>::from_fn(n, n, |i, j| 1.0 / (1 + i + j) as f64);
+
+		QR_SWEEPS.set(0);
+		a.self_adjoint_eigenvalues(Side::Lower).unwrap();
+		assert!(
+			QR_SWEEPS.get() > 0,
+			"the counter must see the values-only path"
+		);
+
+		for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			a[(0, 0)] = bad;
+			QR_SWEEPS.set(0);
+			assert!(a.self_adjoint_eigenvalues(Side::Lower).is_err());
+			assert_eq!(QR_SWEEPS.get(), 0, "{bad}");
+		}
 	}
 }
