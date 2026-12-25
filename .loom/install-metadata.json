@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.176",
-  "loom_commit": "9365bd4a9619b16d3c4233b5de83d551db5b5b6c",
+  "loom_version": "0.20.184",
+  "loom_commit": "d759acccbdebca9bd104f922ae131cd5ab8a6949",
   "install_date": "2026-10-07",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -763,8 +763,32 @@
     ".loom/scripts/tests/test-hermit-backlog-candidates.sh",
     ".loom/scripts/tests/test-repo-root-alias.sh",
     ".loom/scripts/tests/test-resync-installed-user-scope.sh",
-    ".loom/scripts/tests/test-verify-install-newline-paths.sh"
+    ".loom/scripts/tests/test-verify-install-newline-paths.sh",
+    ".loom/scripts/lib/agent-scope.sh",
+    ".loom/scripts/lib/spawn-codex-headless.sh",
+    ".loom/scripts/tests/test-spawn-agent-scope.sh",
+    ".loom/scripts/tests/test-sweep-lease-fence-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-publish-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-renew-native.sh",
+    ".agents/skills/loom-champion/references/champion-reference-part2.md",
+    ".agents/skills/loom-curator/SKILL.md",
+    ".agents/skills/loom-curator/references/curator-dependencies.md",
+    ".agents/skills/loom-curator/references/curator-finding-work.md",
+    ".agents/skills/loom-guide/references/guide-documents-part2.md",
+    ".agents/skills/loom-guide/references/guide-documents-part6.md",
+    ".claude/commands/loom/curator-dependencies.md",
+    ".claude/commands/loom/curator-finding-work.md",
+    ".loom/roles/curator-dependencies.md",
+    ".loom/roles/curator-finding-work.md",
+    ".loom/scripts/spawn-agy.sh",
+    ".loom/scripts/tests/test-champion-post-claim-recheck.sh",
+    ".loom/scripts/tests/test-loom-tools-lease.sh",
+    ".loom/scripts/tests/test-loom-tools-worktree.sh",
+    ".loom/scripts/tests/test-spawn-agy.sh",
+    ".loom/scripts/tests/test-spawn-claude-memory-max.sh",
+    ".loom/scripts/tests/test-spawn-claude-oom-policy.sh",
+    ".loom/scripts/tests/test-sweep-lease-gitea.sh"
   ],
-  "last_resync": "2026-12-24",
-  "requires_daemon": "0.20.176"
+  "last_resync": "2026-12-25",
+  "requires_daemon": "0.20.178"
 }
