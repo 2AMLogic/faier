@@ -44,6 +44,7 @@ faer-traits = { package = "faier-traits", version = "0.24" }
 - **Generalized eigenvalues (`gevd`, QZ).** Fixes for an index-overflow panic, wrong (mostly zero) eigenvalues from eigenvalues-only solves above 32 rows, loss of accuracy in the real double-shift bulge chase, and the deflation window spinning on larger problems. Non-finite input and running out of iterations are now reported as `GevdError::NoConvergence` instead of returning meaningless eigenvalues.
 - **Givens rotations in the generalized Hessenberg reduction.** The internal rotation routine used by `gevd` now applies LAPACK's safe scaling (`zlartg`/`dlartg`), so subnormal and extreme-magnitude inputs no longer overflow or lose the complex phase. The public `JacobiRotation::make_givens` is unchanged.
 - **Upstream's unreleased `fix.gevd-313`, cherry-picked.** `gevd_scratch` no longer under-allocates for `n = 2` with eigenvectors, and the eigenvalues-only real QZ writes both slots of a conjugate pair.
+- **Self-adjoint eigensolver.** NaN or infinite input is reported at once as `EvdError::NoConvergence`, instead of returning `Ok` with meaningless eigenvalues or running to the iteration limit.
 - **Tridiagonal divide and conquer.** The matrix is scaled to unit norm first, so small-norm matrices no longer merge distinct eigenvalues.
 - **Sparse LU column ordering.** `LuColOrdering::{Colamd, Identity, Custom}` lets you supply your own fill-reducing ordering.
 

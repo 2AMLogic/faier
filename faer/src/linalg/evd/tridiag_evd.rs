@@ -6,6 +6,13 @@ use linalg::householder::*;
 use linalg::jacobi::JacobiRotation;
 use linalg::matmul::{dot, matmul};
 use linalg::svd::bidiag_svd::secular_eq_root_finder;
+#[cfg(test)]
+std::thread_local! {
+	/// number of QR sweeps started on the current thread
+	pub(crate) static QR_SWEEPS: core::cell::Cell<usize> =
+		const { core::cell::Cell::new(0) };
+}
+
 pub(crate) fn qr_algorithm<T: RealField>(
 	diag: ColMut<'_, T, usize, ContiguousFwd>,
 	offdiag: ColMut<'_, T, usize, ContiguousFwd>,
@@ -99,6 +106,8 @@ pub(crate) fn qr_algorithm<T: RealField>(
 		.saturating_mul(n)
 		.saturating_mul(n);
 	for iter in 0..max_iters {
+		#[cfg(test)]
+		QR_SWEEPS.with(|c| c.set(c.get() + 1));
 		for i in start..end {
 			if offdiag[i].abs() < *sml
 				|| offdiag[i].abs() < eps * &diag[i].hypot(&diag[i + 1])
