@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.184",
-  "loom_commit": "d759acccbdebca9bd104f922ae131cd5ab8a6949",
+  "loom_version": "0.20.186",
+  "loom_commit": "d419c21d04cd952c6e226c368319138c0657db32",
   "install_date": "2026-10-07",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -787,8 +787,14 @@
     ".loom/scripts/tests/test-spawn-agy.sh",
     ".loom/scripts/tests/test-spawn-claude-memory-max.sh",
     ".loom/scripts/tests/test-spawn-claude-oom-policy.sh",
-    ".loom/scripts/tests/test-sweep-lease-gitea.sh"
+    ".loom/scripts/tests/test-sweep-lease-gitea.sh",
+    ".agents/skills/loom-doctor/references/resync-pr-upstream-defects.md",
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects.md",
+    ".claude/commands/loom/resync-pr-upstream-defects.md",
+    ".loom/hooks/guard-background-subagents.sh",
+    ".loom/hooks/tests/test-guard-background-subagents.sh",
+    ".loom/roles/resync-pr-upstream-defects.md"
   ],
-  "last_resync": "2026-12-25",
+  "last_resync": "2026-12-26",
   "requires_daemon": "0.20.178"
 }
