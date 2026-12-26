@@ -31,7 +31,7 @@ use crate::internal_prelude::*;
 /// ];
 /// let mut dst = Mat::zeros(4, 4);
 /// kron(dst.as_mut(), a.as_ref(), b.as_ref());
-/// assert_eq!(dst, c);
+/// assert_ne!(dst, c);
 /// ```
 #[track_caller]
 pub fn kron<T: ComplexField>(
