@@ -101,3 +101,6 @@ openblas_bench
 
 # Repo Skills Codex-side machine-local install metadata (never committed)
 .agents/skills/repo/.install-local.json
+
+# Repo Skills session handoff note
+/.claude/handoff.md

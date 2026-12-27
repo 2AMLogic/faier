@@ -20,6 +20,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify the session handoff note is ignored
+        run: git -c core.excludesFile=/dev/null check-ignore -q .claude/handoff.md
+
       # Pinned so a new nightly clippy/rustfmt cannot turn CI red on its own.
       # This is the toolchain `cargo clippy --all-targets` was verified clean
       # on (rustc 1.98.0-nightly cb46fbb8c 2026-06-08). Bump deliberately.
