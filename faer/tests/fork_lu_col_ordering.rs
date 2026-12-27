@@ -94,15 +94,6 @@ fn shuffled(n: usize, seed: u64) -> Vec<usize> {
 	p
 }
 
-fn is_supernodal(symbolic: &SymbolicLu<usize>) -> bool {
-	// the simplicial/supernodal choice is not otherwise exposed; the `Debug`
-	// representation names the inner variant
-	let repr = format!("{symbolic:?}");
-	let supernodal = repr.contains("Supernodal");
-	assert!(supernodal != repr.contains("Simplicial"));
-	supernodal
-}
-
 /// factorizes `A` with the given ordering and threshold, and checks that
 /// both `A x = b` and `A^T x = b` are solved to a small residual
 fn check_solves(
@@ -121,7 +112,7 @@ fn check_solves(
 		},
 	)
 	.unwrap();
-	assert_eq!(is_supernodal(&symbolic), expect_supernodal);
+	assert_eq!(symbolic.is_simplicial(), !expect_supernodal);
 
 	let mut numeric = NumericLu::<usize, f64>::new();
 	let lu = symbolic
