@@ -1,5 +1,8 @@
 # Repo-owned files that Repo Skills installs/resyncs must not overwrite.
 # Local patch on top of Repo Skills 0.31.11 (PR #78): the handoff reader only
 # injects an ignored, untracked, non-symlinked note, and stays silent in
-# headless sessions. Drop this pin once an upstream release does both.
+# headless sessions; both handoff writers refuse to save a note the reader
+# would skip. Drop these pins once an upstream release does all three.
 .claude/skills/repo/hooks/session-start-handoff.sh
+.claude/commands/repo/handoff.md
+.agents/skills/repo-handoff/SKILL.md

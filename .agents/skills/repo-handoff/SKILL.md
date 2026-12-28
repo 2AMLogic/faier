@@ -331,10 +331,19 @@ reset actually did — any earlier and it is speculative.
 
 **Where it lives (both halves required):**
 
-1. `.claude/handoff.md`, never committed. Just before writing, run
-   `git check-ignore -q` on it, adding the `.gitignore` entry if missing. If
-   it fails (tracked, or a `!` rule wins), write neither half: say why and give
-   the note in chat.
+1. `.claude/handoff.md`, never committed. Just before writing, add the
+   `.gitignore` entry if missing, then run this check from the repo root:
+
+   ```bash
+   # handoff-write-check: accept only a path the SessionStart reader will read.
+   [ ! -L .claude ] && [ ! -L .claude/handoff.md ] &&
+     { [ ! -e .claude/handoff.md ] || { [ -f .claude/handoff.md ] && [ -r .claude/handoff.md ]; }; } &&
+     git check-ignore -q .claude/handoff.md
+   ```
+
+   If it fails (a symlink, not a readable regular file, tracked, or a `!` rule
+   wins), write neither half: say why, give the note in chat, and tell the
+   operator to copy it before quitting.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
    (`MEMORY.md` in the memory directory, when one exists): a single line —
    `- Handoff note at .claude/handoff.md — READ FIRST, then delete note + this line.`
