@@ -56,15 +56,12 @@
 #         agents that also start via "startup"/"resume". Two layers guard
 #         against a role agent consuming (and, per the one-shot contract,
 #         deleting) a note that was never meant for it:
-#           Layer 2 - if ${LOOM_ROLE:-} is non-empty (set on daemon-spawned
-#             role sessions - see .loom/hooks/methodology-inject.sh), this
-#             hook exits silently before reading the note at all.
-#           Layer 1 - LOOM_ROLE only covers daemon-spawned sessions, not an
-#             interactive `/loom:<role>` invocation, so the injected
-#             additionalContext itself conditions the one-shot deletion
-#             directive on the reader being the operator's interactive
-#             session; an autonomous/role reader is told to leave the note and
-#             its MEMORY.md pointer untouched.
+#           Layer 2 - Loom's headless, role or sweep environment signals make
+#             this hook exit silently before reading the note.
+#           Layer 1 - An interactive `/loom:<role>` invocation can arrive
+#             without those signals. The injected additionalContext reserves
+#             the one-shot deletion directive for the operator's interactive
+#             session.
 #
 # SIBLING VISIBILITY (issue #257), opt-in via the environment:
 #   REPO_HANDOFF_SIBLING_ROOT - unset/empty (the default) => byte-identical to
@@ -104,7 +101,7 @@ MAX_SIBLING_DIRS=64
 MAX_BODY_BYTES=10240
 MAX_HEADERS=9
 
-SCRIPT_DIR="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
+SCRIPT_DIR="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 
 # =============================================================================
 # LINKED-MODE RUNTIME OUTPUT (INSTALLER-CONTRACT.md L4, repo#880) — the same
@@ -381,14 +378,8 @@ case "$SOURCE" in
     *) exit 0 ;;
 esac
 
-# Layer 2 (issue #389): autonomous/role sessions are never the intended
-# recipient of a handoff note - the one-shot deletion directive below is
-# written for a human operator's interactive session and is destructive if a
-# role agent obeys it. LOOM_ROLE is set on daemon-spawned role sessions (see
-# .loom/hooks/methodology-inject.sh's identical check), so when present we
-# skip emitting the banner entirely rather than rely on the reader correctly
-# interpreting Layer 1's conditional wording.
-if [[ -n "${LOOM_ROLE:-}" ]]; then
+# Match Loom's Antigravity headless check, including prompt runs with no role.
+if [[ -n "${LOOM_HEADLESS_SESSION:-}" || -n "${LOOM_ROLE:-}" || -n "${LOOM_SWEEP_ID:-}" ]]; then
     exit 0
 fi
 
@@ -399,11 +390,13 @@ fi
 REPO_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=""
 [[ -n "$REPO_ROOT" ]] || REPO_ROOT="$CWD"
 
-NOTE="$REPO_ROOT/.claude/handoff.md"
-if [[ ! -f "$NOTE" || ! -r "$NOTE" ]]; then
-    # No note HERE. Before going silent, the opt-in sibling scan (issue #257)
-    # gets a chance to say whether there is one somewhere else - path and age
-    # only. Unset root => sibling_context prints nothing => unchanged silence.
+NOTE_PATH=.claude/handoff.md
+NOTE="$REPO_ROOT/$NOTE_PATH"
+# Match the writer's `git check-ignore` check, which excludes tracked paths.
+# Check both components beneath the Git root before touching the file.
+if [[ -L "$REPO_ROOT/.claude" || -L "$NOTE" || ! -f "$NOTE" || ! -r "$NOTE" ]] ||
+    ! git -C "$REPO_ROOT" check-ignore --quiet -- "$NOTE_PATH" 2>/dev/null; then
+    # The opt-in sibling scan (issue #257) can still report paths and ages.
     SIB_CONTEXT=$(sibling_context) || SIB_CONTEXT=""
     [[ -n "$SIB_CONTEXT" ]] || exit 0
     emit_context "$SIB_CONTEXT"
