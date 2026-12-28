@@ -27,6 +27,13 @@ run_agy() (
 )
 
 failures=0
+# Without this pin a Repo Skills resync or reinstall replaces the patched reader.
+if grep -Fxq '.claude/skills/repo/hooks/session-start-handoff.sh' "$repo_root/.repo/resync-ignore"; then
+    printf 'PASS patched reader is pinned against resync\n'
+else
+    printf 'FAIL patched reader is pinned against resync\n' >&2
+    failures=$((failures + 1))
+fi
 expect_silence() {
     local label=$1 claude agy
     claude=$("$reader" <<< "$claude_payload")
