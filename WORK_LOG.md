@@ -10,6 +10,15 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-28
+
+- **PR #78**: Bump Repo Skills 0.29.29 -> 0.31.11
+
+### 2026-12-27
+
+- **PR #76**: test(sparse/lu): check the LU path with is_simplicial instead of Debug output
+- **Issue #74** (closed): Use SymbolicLu::is_simplicial instead of parsing Debug output in the LU ordering test
+
 ### 2026-12-25
 
 - **PR #71**: fix(evd): report non-finite input to the self-adjoint eigensolver at once
