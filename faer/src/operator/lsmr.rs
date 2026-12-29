@@ -44,7 +44,8 @@ pub struct LsmrInfo<T> {
 /// algorithm error
 #[derive(Copy, Clone, Debug)]
 pub enum LsmrError<T> {
-	/// convergence failure
+	/// the iteration limit was reached or a residual or reference norm was
+	/// non-finite
 	NoConvergence {
 		/// absolute residual at the final step
 		abs_residual: T,
@@ -354,12 +355,10 @@ pub fn lsmr<T: ComplexField>(
 		theta.fill(zero());
 		w.fill(zero());
 		wbar.fill(zero());
-		let mut norm;
+		let mut norm = zetabar.norm_l2();
 		let norm_ref = if params.initial_guess == InitialGuessStatus::Zero {
-			norm = zetabar.norm_l2();
 			norm.copy()
 		} else {
-			norm = zetabar.norm_l2();
 			let (mut tmp, mut stack) = unsafe {
 				temp_mat_uninit::<T, _, _>(n, actual_k, stack.rb_mut())
 			};
@@ -368,6 +367,12 @@ pub fn lsmr<T: ComplexField>(
 			M.adjoint_apply_in_place(tmp.rb_mut(), par, stack.rb_mut());
 			tmp.norm_l2()
 		};
+		if !norm_ref.is_finite() || !norm.is_finite() {
+			return Err(LsmrError::NoConvergence {
+				rel_residual: &norm / &norm_ref,
+				abs_residual: norm,
+			});
+		}
 		let threshold = &norm_ref * params.rel_tolerance;
 		if norm_ref == zero::<T::Real>() {
 			x.fill(zero());
@@ -608,6 +613,9 @@ pub fn lsmr<T: ComplexField>(
 				start = end;
 			}
 			norm = zetabar.norm_l2();
+			if !norm.is_finite() {
+				break;
+			}
 			callback(x.rb());
 			if norm <= threshold {
 				return Ok(LsmrInfo {
