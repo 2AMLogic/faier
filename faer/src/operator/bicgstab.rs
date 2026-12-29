@@ -95,7 +95,8 @@ pub struct BicgInfo<T> {
 /// algorithm error
 #[derive(Copy, Clone, Debug)]
 pub enum BicgError<T> {
-	/// convergence failure
+	/// the iteration limit was reached or a residual or reference norm was
+	/// non-finite
 	NoConvergence {
 		/// absolute residual at the final step
 		abs_residual: T,
@@ -179,6 +180,13 @@ pub fn bicgstab<T: ComplexField>(
 				r.copy_from(&b);
 				b_norm.copy()
 			};
+		let no_convergence = |abs_residual: T::Real| BicgError::NoConvergence {
+			rel_residual: &abs_residual / b_norm,
+			abs_residual,
+		};
+		if !b_norm.is_finite() || !abs_residual.is_finite() {
+			return Err(no_convergence(abs_residual));
+		}
 		if abs_residual < threshold {
 			return Ok(BicgInfo {
 				rel_residual: &abs_residual / b_norm,
@@ -294,6 +302,9 @@ pub fn bicgstab<T: ComplexField>(
 				);
 			}
 			let norm = s.norm_l2();
+			if !norm.is_finite() {
+				return Err(no_convergence(norm));
+			}
 			if norm < threshold {
 				return Ok(BicgInfo {
 					rel_residual: &norm / b_norm,
@@ -339,8 +350,11 @@ pub fn bicgstab<T: ComplexField>(
 			z!(&mut r, &s, &t).for_each(|uz!(r, s, t)| *r = s - w * t);
 			z!(&mut x, &z).for_each(|uz!(x, z)| *x += w * z);
 			z!(&mut p, &v).for_each(|uz!(p, v)| *p -= w * v);
-			callback(x.rb());
 			let norm = r.norm_l2();
+			if !norm.is_finite() {
+				return Err(no_convergence(norm));
+			}
+			callback(x.rb());
 			if norm < threshold {
 				return Ok(BicgInfo {
 					rel_residual: &norm / b_norm,
@@ -394,10 +408,7 @@ pub fn bicgstab<T: ComplexField>(
 			);
 			z!(&mut p, &r, &tmp).for_each(|uz!(p, r, tmp)| *p = r - tmp);
 		}
-		Err(BicgError::NoConvergence {
-			rel_residual: &abs_residual / b_norm,
-			abs_residual,
-		})
+		Err(no_convergence(abs_residual))
 	}
 	implementation(
 		out,
