@@ -10,6 +10,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-30
+
+- **Issue #77** (closed): Remove four unused private row and column conversions in faer-ffi
+
 ### 2026-12-29
 
 - **PR #82**: Stop BiCGSTAB and LSMR on non-finite residual norms
