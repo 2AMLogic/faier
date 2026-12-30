@@ -10,6 +10,11 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #82**: Stop BiCGSTAB and LSMR on non-finite residual norms
+- **Issue #80** (closed): BiCGSTAB and LSMR never stop on NaN or infinite input with the default parameters
+
 ### 2026-12-28
 
 - **PR #78**: Bump Repo Skills 0.29.29 -> 0.31.11
