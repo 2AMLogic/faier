@@ -1478,10 +1478,10 @@ fn single_shift_sweep<T: RealField>(
 /// hessenberg form.
 pub fn hessenberg_to_qz_scratch<T: RealField>(
 	n: usize,
-	par: Par,
+	_: Par,
 	params: GeneralizedSchurParams,
 ) -> StackReq {
-	hessenberg_to_qz_blocked_scratch::<T>(n, 0, par, params)
+	hessenberg_to_qz_blocked_scratch::<T>(n, 0, params)
 }
 /// recursion depth at which the deflation window qz switches to the unblocked
 /// algorithm (lapack `xlaqz0`'s `rec >= 2`)
@@ -1489,7 +1489,6 @@ const MAX_AED_RECURSION: usize = 2;
 fn hessenberg_to_qz_blocked_scratch<T: RealField>(
 	n: usize,
 	rec: usize,
-	par: Par,
 	params: GeneralizedSchurParams,
 ) -> StackReq {
 	let nmin = Ord::max(15, params.blocking_threshold);
@@ -1510,7 +1509,7 @@ fn hessenberg_to_qz_blocked_scratch<T: RealField>(
 		StackReq::all_of(&[
 			qc_aed,
 			qc_aed,
-			aed_scratch::<T>(n, nw, rec, par, params),
+			aed_scratch::<T>(n, nw, rec, params),
 		]),
 		StackReq::all_of(&[
 			qc_sweep,
@@ -1526,14 +1525,13 @@ fn aed_scratch<T: RealField>(
 	n: usize,
 	nw: usize,
 	rec: usize,
-	par: Par,
 	params: GeneralizedSchurParams,
 ) -> StackReq {
 	StackReq::any_of(&[
 		StackReq::all_of(&[
 			linalg::temp_mat_scratch::<T>(nw, nw),
 			linalg::temp_mat_scratch::<T>(nw, nw),
-			hessenberg_to_qz_blocked_scratch::<T>(nw, rec + 1, par, params),
+			hessenberg_to_qz_blocked_scratch::<T>(nw, rec + 1, params),
 		]),
 		StackReq::all_of(&[
 			linalg::temp_mat_scratch::<T>(4, 4),

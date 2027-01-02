@@ -1275,7 +1275,7 @@ fn qz_to_gevd_cplx<T: ComplexField>(
 	}
 }
 
-fn qz_to_gevd_real_scratch<T: RealField>(n: usize, _: Par) -> StackReq {
+fn qz_to_gevd_real_scratch<T: RealField>(n: usize) -> StackReq {
 	StackReq::all_of(&[
 		temp_mat_scratch::<T>(n, 1),
 		temp_mat_scratch::<T>(n, 1),
@@ -1298,7 +1298,7 @@ fn qz_to_gevd_real_scratch<T: RealField>(n: usize, _: Par) -> StackReq {
 	])
 }
 
-fn qz_to_gevd_cplx_scratch<T: ComplexField>(n: usize, _: Par) -> StackReq {
+fn qz_to_gevd_cplx_scratch<T: ComplexField>(n: usize) -> StackReq {
 	StackReq::all_of(&[temp_mat_scratch::<T>(n, 1); 4])
 }
 
@@ -1327,9 +1327,9 @@ pub fn gevd_scratch<T: ComplexField>(
 			qz_cplx::hessenberg_to_qz_scratch::<T>(n, par, params.schur)
 		},
 		if const { T::IS_REAL } {
-			qz_to_gevd_real_scratch::<T::Real>(n, par)
+			qz_to_gevd_real_scratch::<T::Real>(n)
 		} else {
-			qz_to_gevd_cplx_scratch::<T>(n, par)
+			qz_to_gevd_cplx_scratch::<T>(n)
 		},
 	])
 }
